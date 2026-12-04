@@ -98,10 +98,17 @@ if page in ('Registro mensual','Descuentos adicionales'):
         st.info('Administra aquí todos los descuentos de esta persona. Se aplican al registro mensual del mismo trabajador. Los préstamos y permanentes se arrastran a meses posteriores.')
         # Regenerate widget identity when the persisted schedule changes, not on every rerun.
         signature=hashlib.sha256(json.dumps(initial,sort_keys=True,ensure_ascii=False).encode()).hexdigest()[:16]
-        discount_key='discounts-v2|'+basekey+'|'+signature
+        discount_key='discounts-v3|'+basekey+'|'+signature
         discount_df=pd.DataFrame(source_discounts,columns=DISCOUNT_COLS).astype({'id':'string','tipo':'string','detalle':'string','monto':'Int64','modalidad':'string','cuotas':'Int64','cuota':'Int64'})
-        edited_discounts=st.data_editor(discount_df,hide_index=True,num_rows='dynamic',disabled=['id','cuota'],key=discount_key,use_container_width=True,column_config={'id':None,'tipo':st.column_config.SelectboxColumn('Concepto',options=DISCOUNT_TYPES,required=True),'detalle':st.column_config.TextColumn('Detalle'),'monto':st.column_config.NumberColumn('Monto mensual ($)',min_value=1,max_value=1000000000,step=1,required=True),'modalidad':st.column_config.SelectboxColumn('Modalidad',options=DISCOUNT_MODES,default='Único',required=True),'cuotas':st.column_config.NumberColumn('N° total cuotas',min_value=1,max_value=600,step=1),'cuota':st.column_config.NumberColumn('Cuota actual',format='%d')})
-        raw_discounts=edited_discounts.astype(object).where(pd.notna(edited_discounts),None).to_dict('records')
+        discount_df.insert(0,'eliminar',False)
+        st.caption('Para borrar un descuento, marca la casilla Eliminar en su fila, confirma y pulsa Guardar descuentos.')
+        edited_discounts=st.data_editor(discount_df,hide_index=True,num_rows='dynamic',disabled=['id','cuota'],key=discount_key,use_container_width=True,column_config={'eliminar':st.column_config.CheckboxColumn('Eliminar',default=False,help='Marca para quitar este descuento al guardar.'),'id':None,'tipo':st.column_config.SelectboxColumn('Concepto',options=DISCOUNT_TYPES,required=True),'detalle':st.column_config.TextColumn('Detalle'),'monto':st.column_config.NumberColumn('Monto mensual ($)',min_value=1,max_value=1000000000,step=1,required=True),'modalidad':st.column_config.SelectboxColumn('Modalidad',options=DISCOUNT_MODES,default='Único',required=True),'cuotas':st.column_config.NumberColumn('N° total cuotas',min_value=1,max_value=600,step=1),'cuota':st.column_config.NumberColumn('Cuota actual',format='%d')})
+        remove_mask=edited_discounts['eliminar'].fillna(False).astype(bool)
+        marked=edited_discounts.loc[remove_mask].drop(columns='eliminar')
+        kept=edited_discounts.loc[~remove_mask].drop(columns='eliminar')
+        raw_discounts=kept.astype(object).where(pd.notna(kept),None).to_dict('records')
+        marked_rows=marked.astype(object).where(pd.notna(marked),None).to_dict('records')
+        delete_count=int(remove_mask.sum())+max(0,len(initial)-len(edited_discounts))
         try:
             discounts=normalize_discounts(raw_discounts)
             previous_ids=[d['id'] for d in initial if d.get('id')]
@@ -114,10 +121,22 @@ if page in ('Registro mensual','Descuentos adicionales'):
             result=payment(payload)
         except Exception as e: st.error(str(e)); st.stop()
         st.metric('Total descuentos adicionales del mes',clp(result['descuentos_adicionales']))
+        pending_stops=set(stops)-set(old_stops)
+        requires_confirmation=bool(delete_count or pending_stops)
+        confirmed=True
+        if requires_confirmation:
+            st.warning('La eliminación afectará al trabajador y mes seleccionados. Si es un préstamo en cuotas o descuento permanente, dejará de arrastrarse a nuevos meses desde este período. Las versiones anteriores y los meses ya guardados no se borran.')
+            if marked_rows:
+                st.dataframe(pd.DataFrame([{'Concepto':d.get('tipo'),'Detalle':d.get('detalle'),'Monto ($)':d.get('monto'),'Modalidad':d.get('modalidad')} for d in marked_rows]),hide_index=True,use_container_width=True)
+            confirmation_key=hashlib.sha256(json.dumps({'removed':marked_rows,'kept':raw_discounts,'stops':sorted(pending_stops),'count':delete_count},sort_keys=True,ensure_ascii=False,default=str).encode()).hexdigest()[:20]
+            confirmed=st.checkbox('Confirmo eliminar los descuentos indicados',key='confirm-delete|'+basekey+'|'+confirmation_key)
+        prior_terminations={str(ident) for p,month,saved,v,t in rows if p==person and month<period for ident in saved.get('discount_stops',[])}
+        if any(d.get('id') in prior_terminations for d in discounts):
+            st.warning('Este mes guardado contiene descuentos que fueron finalizados en un mes anterior. Si corresponde corregir este registro, márcalos para eliminar y guarda. No se cambian los meses históricos automáticamente.')
         if not version:
             st.caption('Al guardar descuentos de un mes nuevo, se crea un registro inicial con el calendario normal y el valor HH anterior (o cero si no existe). Podrás completar asistencia después.')
         if conflicts: st.warning('Revisa las coincidencias antes de confirmar los descuentos.')
-        if st.button('Guardar descuentos',type='primary'):
+        if st.button('Guardar descuentos',type='primary',disabled=not confirmed):
             try:
                 v,warning=db.save(person,period,payload,version)
                 st.session_state['selected_after_save']=person
