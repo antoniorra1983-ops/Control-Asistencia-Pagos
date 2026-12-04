@@ -1,6 +1,6 @@
 import unittest, tempfile
 from pathlib import Path
-from core import new_days, payment, normalize_discounts, Store, correct_paid_holidays, validate, recurring_for_month, stopped_discounts
+from attendance_payroll_engine import new_days, payment, normalize_discounts, Store, correct_paid_holidays, validate, recurring_for_month, stopped_discounts
 
 class TestPayroll(unittest.TestCase):
     def test_calendar(self):
