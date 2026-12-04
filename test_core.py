@@ -1,6 +1,6 @@
 import unittest, tempfile
 from pathlib import Path
-from core import new_days, payment, normalize_discounts, Store, correct_paid_holidays, validate
+from core import new_days, payment, normalize_discounts, Store, correct_paid_holidays, validate, recurring_for_month, stopped_discounts
 
 class TestPayroll(unittest.TestCase):
     def test_calendar(self):
@@ -26,6 +26,32 @@ class TestPayroll(unittest.TestCase):
         weekend={d['fecha']:d for d in new_days('2026-09')}
         self.assertEqual(weekend['2026-09-19']['estado'],'Descanso')
         self.assertEqual(weekend['2026-09-19']['horas'],0)
+    def test_recurring_discounts(self):
+        data={'rate':5000,'days':new_days('2026-12'),'discounts':[
+            {'tipo':'Préstamo','detalle':'Crédito','monto':50000,'modalidad':'Cuotas','cuotas':3},
+            {'tipo':'Otro','detalle':'Permanente','monto':10000,'modalidad':'Permanente'},
+            {'tipo':'Anticipo','detalle':'','monto':20000}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Store(path=Path(tmp)/'test.sqlite3')
+            db.save('Prueba','2026-12',data,0)
+            january=recurring_for_month(db.rows(),'Prueba','2027-01')
+            self.assertEqual(len(january),2)
+            self.assertEqual(january[0]['cuota'],2)
+            self.assertEqual(january,recurring_for_month(db.rows(),'Prueba','2027-01'))
+            self.assertEqual(recurring_for_month(db.rows(),'Prueba','2027-02')[0]['cuota'],3)
+            self.assertEqual(len(recurring_for_month(db.rows(),'Prueba','2027-03')),1)
+            self.assertEqual(recurring_for_month(db.rows(),'Otra','2027-01'),[])
+            stopped=stopped_discounts([d['id'] for d in january],[],january[:1])
+            db.save('Prueba','2027-01',{'rate':5000,'days':new_days('2027-01'),'discounts':january[:1],'discount_stops':stopped},0)
+            feb=recurring_for_month(db.rows(),'Prueba','2027-02')
+            self.assertEqual(len(feb),1)
+            self.assertEqual(feb[0]['cuota'],3)
+            self.assertEqual(recurring_for_month(db.rows(),'Prueba','2027-03'),[])
+            self.assertEqual(len(db.get('Prueba','2026-12')[0]['discounts']),3)
+            self.assertEqual(len(db.get('Prueba','2027-01')[0]['discounts']),1)
+            self.assertEqual(payment(db.get('Prueba','2026-12')[0])['descuentos_adicionales'],80000)
+        with self.assertRaises(ValueError):
+            normalize_discounts([{'tipo':'Préstamo','monto':10,'modalidad':'Cuotas','cuotas':0}])
     def test_discount_and_history(self):
         days=new_days('2026-12')
         days[0]['atraso']=30

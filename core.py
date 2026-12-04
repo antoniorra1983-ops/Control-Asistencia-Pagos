@@ -1,7 +1,7 @@
 import calendar
 from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
-import json, sqlite3, os
+import json, sqlite3, os, uuid
 from pathlib import Path
 
 STATES = ['Sin registrar', 'Trabajado', 'Falta', 'Descanso', 'Permiso pagado', 'Feriado pagado']
@@ -23,21 +23,71 @@ def correct_paid_holidays(period, days, hours):
     return [{**d,'estado':'Feriado pagado','horas':float(d['horas']) if float(d['horas'])>0 else float(hours),'atraso':0,'observacion':d['observacion'] or defaults[d['fecha']]['observacion']} if d['fecha'] in defaults and d['estado'] in ('Descanso','Sin registrar') else dict(d) for d in days]
 
 DISCOUNT_TYPES=['Préstamo','Anticipo','Otro']
+DISCOUNT_MODES=['Único','Cuotas','Permanente']
+DISCOUNT_COLS=['id','tipo','detalle','monto','modalidad','cuotas','cuota']
+
+def positive_int(raw, name, maximum):
+    try:
+        n=Decimal(str(raw))
+        if not n.is_finite() or not 1<=n<=maximum or n!=int(n): raise ValueError()
+        return int(n)
+    except Exception:
+        raise ValueError(f'{name}: ingresa un número entero entre 1 y {maximum}.')
 
 def normalize_discounts(items):
-    result=[]
+    result=[]; seen=set()
     for item in items:
         kind=str(item.get('tipo') or '').strip()
         note=str(item.get('detalle') or '').strip()
         raw=item.get('monto')
-        if not kind and not note and (raw is None or raw==0): continue
+        if not kind and not note and (raw is None or raw==0) and not item.get('id') and not item.get('cuotas'): continue
         if kind not in DISCOUNT_TYPES: raise ValueError('Selecciona un tipo de descuento.')
-        if raw is None: raise ValueError('Ingresa el monto del descuento.')
-        amount=Decimal(str(raw))
-        if not amount.is_finite() or not 0<amount<=1000000000 or amount!=int(amount): raise ValueError('El descuento debe ser un monto positivo en pesos enteros.')
+        amount=positive_int(raw,'Monto del descuento',1000000000)
         if kind=='Otro' and not note: raise ValueError('Describe el concepto de otros descuentos.')
-        result.append(dict(tipo=kind,detalle=note,monto=int(amount)))
+        mode=str(item.get('modalidad') or 'Único')
+        if mode not in DISCOUNT_MODES: raise ValueError('Selecciona una modalidad de descuento.')
+        ident=str(item.get('id') or '')
+        total=None; current=None
+        if mode=='Cuotas':
+            total=positive_int(item.get('cuotas'),'Número de cuotas',600)
+            current=positive_int(item.get('cuota') or 1,'Cuota actual',total)
+        if mode!='Único':
+            ident=ident or uuid.uuid4().hex
+            if ident in seen: raise ValueError('Descuento recurrente duplicado.')
+            seen.add(ident)
+        else:
+            ident=None
+        result.append(dict(id=ident,tipo=kind,detalle=note,monto=amount,modalidad=mode,cuotas=total,cuota=current))
     return result
+
+def month_index(period):
+    y,m=map(int,period.split('-'))
+    return y*12+m-1
+
+def recurring_for_month(rows, person, period):
+    # Cada registro mensual guardado es una instantánea; las bajas son eventos explícitos.
+    # Ignorar meses posteriores y nunca alterar un registro histórico al consultarlo.
+    latest={}
+    for p,m,data,v,t in sorted(rows,key=lambda r:r[1]):
+        if p!=person or m>=period: continue
+        for d in normalize_discounts(data.get('discounts',[])):
+            if d['id']:
+                latest[d['id']]=(m,d)
+        for ident in data.get('discount_stops',[]):
+            latest[str(ident)]=(m,None)
+    result=[]
+    for m,d in latest.values():
+        if d is None: continue
+        if d['modalidad']=='Cuotas':
+            current=d['cuota']+month_index(period)-month_index(m)
+            if current>d['cuotas']: continue
+            d={**d,'cuota':current}
+        result.append(dict(d))
+    return result
+
+def stopped_discounts(previous_ids, prior_stops, current):
+    active={d['id'] for d in current if d.get('id')}
+    return sorted((set(previous_ids)|set(prior_stops))-active)
 
 def payment(data):
     result=calc(data['rate'],data['days'])
@@ -97,6 +147,7 @@ class Store:
         if not person: raise ValueError('Indica el nombre del trabajador.')
         validate(period,data['rate'],data['days'])
         data={**data,'discounts':normalize_discounts(data.get('discounts',[]))}
+        data['discount_stops']=stopped_discounts([],data.get('discount_stops',[]),data['discounts'])
         payload=json.dumps(data,ensure_ascii=False,allow_nan=False); now=datetime.now(timezone.utc).isoformat(); v=expected+1
         with self.connect() as c:
             if expected==0:

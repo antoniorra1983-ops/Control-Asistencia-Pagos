@@ -1,7 +1,7 @@
 import os, datetime, io, hmac
 import pandas as pd
 import streamlit as st
-from core import Store, new_days, calc, validate, STATES, DISCOUNT_TYPES, normalize_discounts, payment, correct_paid_holidays
+from core import Store, new_days, calc, validate, STATES, DISCOUNT_TYPES, normalize_discounts, payment, correct_paid_holidays, DISCOUNT_MODES, DISCOUNT_COLS, recurring_for_month, stopped_discounts
 
 st.set_page_config(page_title='Control de asistencia y pagos',page_icon='📋',layout='wide')
 MONTHS=['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre']
@@ -45,7 +45,7 @@ def excel_download(records,name):
     for p,m,data,v,t in records:
         summaries.append({'Trabajador':p,'Período':m,'Valor HH':data['rate'],'Versión':v,**payment(data)})
         details.extend({'Trabajador':p,'Período':m,**d} for d in data['days'])
-        discounts.extend({'Trabajador':p,'Período':m,**d} for d in data.get('discounts',[]))
+        discounts.extend({'Trabajador':p,'Período':m,**d} for d in normalize_discounts(data.get('discounts',[])))
     def safe(df):
         for col in df.select_dtypes(include=['object','string']).columns:
             df[col]=df[col].map(lambda x: "'"+x if isinstance(x,str) and x.startswith(('=','+','-','@')) else x)
@@ -54,7 +54,7 @@ def excel_download(records,name):
     with pd.ExcelWriter(out,engine='openpyxl') as writer:
         safe(pd.DataFrame(summaries)).to_excel(writer,sheet_name='Resumen',index=False)
         safe(pd.DataFrame(details)).to_excel(writer,sheet_name='Asistencia',index=False)
-        safe(pd.DataFrame(discounts,columns=['Trabajador','Período','tipo','detalle','monto'])).to_excel(writer,sheet_name='Descuentos',index=False)
+        safe(pd.DataFrame(discounts,columns=['Trabajador','Período','tipo','detalle','monto','modalidad','cuotas','cuota','id'])).to_excel(writer,sheet_name='Descuentos',index=False)
     st.download_button('Descargar Excel',out.getvalue(),file_name=name,mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
 if page=='Registro mensual':
@@ -69,7 +69,7 @@ if page=='Registro mensual':
     if data is None:
         prior=next((r[2] for r in rows if r[0]==person and r[1]<period),None)
         default_hours=prior.get('default_hours',8.0) if prior else 8.0
-        data={'rate':prior['rate'] if prior else 0,'default_hours':default_hours,'days':new_days(period,default_hours)}
+        data={'rate':prior['rate'] if prior else 0,'default_hours':default_hours,'days':new_days(period,default_hours),'discounts':recurring_for_month(rows,person,period),'discount_stops':[]}
     else: st.caption(f'Registro guardado · versión {version} · {updated[:10]} (UTC)')
     st.info('Los meses nuevos parten con lunes a viernes trabajados, feriados nacionales de lunes a viernes pagados y sábados y domingos como descanso no pagado. Modifica únicamente las excepciones y pulsa Guardar mes. Los días futuros son una estimación. Los registros existentes se mantienen sin cambios.')
     a,b=st.columns(2)
@@ -99,12 +99,36 @@ if page=='Registro mensual':
     edited=st.data_editor(df,hide_index=True,num_rows='fixed',disabled=['fecha','dia'],key='editor'+basekey+str(st.session_state.get(resetkey,0)),use_container_width=True,height=480,column_config={'fecha':'Fecha','dia':'Día','estado':st.column_config.SelectboxColumn('Asistencia',options=STATES,required=True),'horas':st.column_config.NumberColumn('Horas programadas',min_value=0.0,max_value=24.0,step=0.25,required=True),'atraso':st.column_config.NumberColumn('Atraso (min)',min_value=0,max_value=1440,step=1,required=True),'observacion':'Observación'})
     days=edited.drop(columns='dia').fillna({'observacion':''}).to_dict('records'); st.session_state['last'+basekey]=days
     st.subheader('Préstamos y otros descuentos')
-    st.caption('Agrega una fila por descuento del mes. Para un préstamo en cuotas, ingresa solo la cuota correspondiente a este mes. No se repite automáticamente en meses siguientes.')
-    discount_df=pd.DataFrame(data.get('discounts',[]),columns=['tipo','detalle','monto']).astype({'tipo':'string','detalle':'string','monto':'Int64'})
-    edited_discounts=st.data_editor(discount_df,hide_index=True,num_rows='dynamic',key='discounts'+basekey,use_container_width=True,column_config={'tipo':st.column_config.SelectboxColumn('Concepto',options=DISCOUNT_TYPES,required=True),'detalle':st.column_config.TextColumn('Detalle (cuota, motivo, etc.)'),'monto':st.column_config.NumberColumn('Monto a descontar ($)',min_value=1,max_value=1000000000,step=1,required=True)})
+    st.caption('Monto por mes o por cuota, en pesos. Único: solo este mes. Cuotas: indica el número total y el programa avanza una cuota por mes calendario. Permanente: se mantiene hasta eliminarlo de un mes y guardar.')
+    st.caption('Si omites un mes, la numeración avanza igualmente por calendario; revisa los meses omitidos. Abrir, recargar o volver a guardar un mes no aumenta la cuota. No hay cobro ni guardado automático.')
+    initial=normalize_discounts(data.get('discounts',[]))
+    old_stops=data.get('discount_stops',[])
+    dsource='dsource'+basekey; dlast='dlast'+basekey; dreset='dreset'+basekey
+    source_discounts=st.session_state.get(dsource,initial)
+    if version:
+        current_rows=st.session_state.get(dlast,source_discounts)
+        current_ids={str(d['id']) for d in current_rows if d.get('id')}
+        known_ids={d['id'] for d in initial+source_discounts if d.get('id')}
+        candidates=[d for d in recurring_for_month(rows,person,period) if d['id'] not in current_ids|known_ids|set(old_stops)]
+        if candidates:
+            st.info('Existen descuentos recurrentes de meses anteriores que no están en este mes guardado. Puedes incorporarlos sin modificar los demás registros. Revisa si ya ingresaste alguno manualmente para no duplicarlo.')
+            if st.button('Incorporar descuentos recurrentes pendientes'):
+                st.session_state[dsource]=current_rows+candidates
+                st.session_state[dreset]=st.session_state.get(dreset,0)+1
+                source_discounts=st.session_state[dsource]
+    discount_df=pd.DataFrame(source_discounts,columns=DISCOUNT_COLS).astype({'id':'string','tipo':'string','detalle':'string','monto':'Int64','modalidad':'string','cuotas':'Int64','cuota':'Int64'})
+    edited_discounts=st.data_editor(discount_df,hide_index=True,num_rows='dynamic',disabled=['id','cuota'],key='discounts'+basekey+str(st.session_state.get(dreset,0)),use_container_width=True,column_config={'id':None,'tipo':st.column_config.SelectboxColumn('Concepto',options=DISCOUNT_TYPES,required=True),'detalle':st.column_config.TextColumn('Detalle'),'monto':st.column_config.NumberColumn('Monto mensual ($)',min_value=1,max_value=1000000000,step=1,required=True),'modalidad':st.column_config.SelectboxColumn('Modalidad',options=DISCOUNT_MODES,default='Único',required=True),'cuotas':st.column_config.NumberColumn('N° total cuotas',min_value=1,max_value=600,step=1),'cuota':st.column_config.NumberColumn('Cuota actual',format='%d')})
     raw_discounts=edited_discounts.astype(object).where(pd.notna(edited_discounts),None).to_dict('records')
+    st.session_state[dlast]=raw_discounts
     try:
-        payload={'rate':int(rate),'default_hours':float(hours),'days':days,'discounts':normalize_discounts(raw_discounts)}
+        discounts=normalize_discounts(raw_discounts)
+        previous_ids=[d['id'] for d in initial+source_discounts if d.get('id')]
+        stops=stopped_discounts(previous_ids,old_stops,discounts)
+        if set(stops)-set(old_stops):
+            st.warning('Al guardar se finalizarán los descuentos recurrentes eliminados o convertidos en únicos, desde este mes. Los meses ya guardados no cambian.')
+        recurring=[{'Concepto':d['tipo'],'Detalle':d['detalle'],'Modalidad':d['modalidad'],'Cuota':f"{d['cuota']}/{d['cuotas']}" if d['modalidad']=='Cuotas' else 'Permanente','Cuotas restantes después del mes':d['cuotas']-d['cuota'] if d['modalidad']=='Cuotas' else '—','Monto mensual ($)':d['monto']} for d in discounts if d['modalidad']!='Único']
+        if recurring: st.dataframe(pd.DataFrame(recurring),hide_index=True,use_container_width=True)
+        payload={'rate':int(rate),'default_hours':float(hours),'days':days,'discounts':discounts,'discount_stops':stops}
         validate(period,rate,days); result=payment(payload)
     except Exception as e: st.error(str(e)); st.stop()
     st.subheader('Resumen del mes')
@@ -113,7 +137,7 @@ if page=='Registro mensual':
     a,b,c=st.columns(3); a.metric('Feriados pagados',result['feriados_pagados']); b.metric('Horas de feriados pagados',f"{result['horas_feriados_pagados']:.2f}"); c.metric('Total horas pagadas',f"{result['horas_pagadas']:.2f}")
     a,b,c,d=st.columns(4); a.metric('Base registrada',clp(result['base'])); b.metric('Descuento faltas',clp(result['descuento_faltas'])); c.metric('Descuento atrasos',clp(result['descuento_atrasos'])); d.metric('Pago calculado',clp(result['pago']))
     a,b,c=st.columns(3); a.metric('Pago antes de otros descuentos',clp(result['pago'])); b.metric('Préstamos y otros descuentos',clp(result['descuentos_adicionales'])); c.metric('Pago final calculado',clp(result['pago_final']))
-    if result['saldo_no_descontado']: st.warning(f"Descuentos superiores al pago: {clp(result['saldo_no_descontado'])} sin descontar. No se arrastra automáticamente al mes siguiente.")
+    if result['saldo_no_descontado']: st.warning(f"Descuentos superiores al pago: {clp(result['saldo_no_descontado'])} sin descontar. No se arrastra automáticamente al mes siguiente; las cuotas muestran la programación por calendario, no una confirmación de cobro.")
     st.caption('Estimación de pago por horas y descuentos ingresados; no es liquidación legal ni calcula cotizaciones, impuestos u horas extra. Verifica que los descuentos estén autorizados y sean procedentes.')
     if st.button('Guardar mes',type='primary'):
         try:
@@ -128,7 +152,7 @@ elif page=='Historial':
     excel_download(records,'historial_asistencia.xlsx')
     idx=st.selectbox('Consultar versiones de un registro',range(len(records)),format_func=lambda i:f'{records[i][0]} · {records[i][1]}'); p,m,*_=records[idx]; rev=db.revisions(p,m)
     idx=st.selectbox('Versión guardada',range(len(rev)),format_func=lambda i:f'Versión {rev[i][1]} · {rev[i][2]}'); d,v,t=rev[idx]; st.metric('Pago final de esta versión',clp(payment(d)['pago_final'])); st.dataframe(pd.DataFrame(d['days']),hide_index=True)
-    if d.get('discounts'): st.dataframe(pd.DataFrame(d['discounts']),hide_index=True)
+    if d.get('discounts'): st.dataframe(pd.DataFrame(normalize_discounts(d['discounts'])).drop(columns='id'),hide_index=True)
 else:
     st.subheader('Respaldos'); st.write('Descarga una copia de todos los registros y sus versiones. Guárdala en un lugar seguro e independiente.')
     st.download_button('Descargar respaldo completo JSON',db.export(),file_name='respaldo_asistencia.json',mime='application/json')
