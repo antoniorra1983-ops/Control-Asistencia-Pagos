@@ -1,0 +1,77 @@
+import calendar
+from datetime import date, datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
+import json, sqlite3, os
+from pathlib import Path
+
+STATES = ['Sin registrar', 'Trabajado', 'Falta', 'Descanso', 'Permiso pagado']
+
+def new_days(period, hours=8):
+    y,m=map(int,period.split('-'))
+    return [{'fecha': date(y,m,d).isoformat(), 'estado': 'Sin registrar' if date(y,m,d).weekday()<5 else 'Descanso', 'horas': float(hours) if date(y,m,d).weekday()<5 else 0.0, 'atraso': 0, 'observacion': ''} for d in range(1,calendar.monthrange(y,m)[1]+1)]
+
+def validate(period, rate, days):
+    if not 0 <= Decimal(str(rate)) <= 100000000: raise ValueError('Valor HH fuera de rango.')
+    if [d['fecha'] for d in days] != [d['fecha'] for d in new_days(period)]: raise ValueError('Fechas del período inválidas.')
+    for d in days:
+        h=Decimal(str(d['horas'])); late=Decimal(str(d['atraso']))
+        if d['estado'] not in STATES or not 0 <= h <= 24 or not 0 <= late <= h*60 or late != int(late): raise ValueError(f"Datos inválidos en {d['fecha']}.")
+        if d['estado'] != 'Trabajado' and late: raise ValueError(f"Solo los días trabajados admiten atrasos: {d['fecha']}.")
+        if d['estado'] in ('Trabajado','Falta','Permiso pagado') and h<=0: raise ValueError(f"Indica las horas programadas de {d['fecha']}.")
+        if d['estado']=='Descanso' and h != 0: raise ValueError(f"Un descanso debe tener cero horas: {d['fecha']}.")
+
+def calc(rate,days):
+    D=lambda x: Decimal(str(x))
+    money=lambda x: int(x.quantize(Decimal('1'),rounding=ROUND_HALF_UP))
+    total=lambda states: sum((D(d['horas']) for d in days if d['estado'] in states),Decimal(0))
+    count=lambda s: sum(d['estado']==s for d in days)
+    rate=D(rate); reg=total(['Trabajado','Falta','Permiso pagado']); absent=total(['Falta']); late=sum((D(d['atraso']) for d in days if d['estado']=='Trabajado'),Decimal(0))/60
+    base=money(reg*rate); faltas=money(absent*rate); atrasos=money(late*rate)
+    return dict(programados=sum(d['estado']!='Descanso' and D(d['horas'])>0 for d in days), trabajados=count('Trabajado'), faltas=count('Falta'), pendientes=count('Sin registrar'), permisos=count('Permiso pagado'), horas_atraso=float(late), horas_efectivas=float(total(['Trabajado'])-late), horas_pagadas=float(reg-absent-late), base=base, descuento_faltas=faltas, descuento_atrasos=atrasos, pago=base-faltas-atrasos, base_programada=money(total(['Trabajado','Falta','Permiso pagado','Sin registrar'])*rate))
+
+class Store:
+    def __init__(self, url=None, path=None):
+        self.url=url; self.path=Path(path or os.environ.get('ATTENDANCE_DB',str(Path.home()/'.control_asistencia'/'asistencia.sqlite3'))).expanduser()
+        if not url: self.path.parent.mkdir(parents=True,exist_ok=True)
+        with self.connect() as c:
+            c.execute('CREATE TABLE IF NOT EXISTS periods (person TEXT NOT NULL, period TEXT NOT NULL, payload TEXT NOT NULL, version INTEGER NOT NULL, updated TEXT NOT NULL, PRIMARY KEY(person,period))')
+            c.execute('CREATE TABLE IF NOT EXISTS revisions (person TEXT NOT NULL, period TEXT NOT NULL, payload TEXT NOT NULL, version INTEGER NOT NULL, updated TEXT NOT NULL, PRIMARY KEY(person,period,version))')
+    def connect(self):
+        if self.url:
+            import psycopg
+            return psycopg.connect(self.url,connect_timeout=10)
+        return sqlite3.connect(self.path,timeout=15)
+    def sql(self,s): return s.replace('?', '%s') if self.url else s
+    def get(self,person,period):
+        with self.connect() as c:
+            row=c.execute(self.sql('SELECT payload,version,updated FROM periods WHERE person=? AND period=?'),(person,period)).fetchone()
+        return (json.loads(row[0]),row[1],row[2]) if row else (None,0,None)
+    def rows(self):
+        with self.connect() as c: rows=c.execute('SELECT person,period,payload,version,updated FROM periods ORDER BY period DESC,person').fetchall()
+        return [(p,m,json.loads(data),v,t) for p,m,data,v,t in rows]
+    def revisions(self,person,period):
+        with self.connect() as c: rows=c.execute(self.sql('SELECT payload,version,updated FROM revisions WHERE person=? AND period=? ORDER BY version DESC'),(person,period)).fetchall()
+        return [(json.loads(data),v,t) for data,v,t in rows]
+    def export(self):
+        with self.connect() as c: rows=c.execute('SELECT person,period,payload,version,updated FROM revisions ORDER BY person,period,version').fetchall()
+        return json.dumps({'format':1,'revisions':[dict(person=p,period=m,data=json.loads(data),version=v,updated=t) for p,m,data,v,t in rows]},ensure_ascii=False,indent=2).encode('utf-8')
+    def save(self,person,period,data,expected):
+        person=person.strip()
+        if not person: raise ValueError('Indica el nombre del trabajador.')
+        validate(period,data['rate'],data['days'])
+        payload=json.dumps(data,ensure_ascii=False,allow_nan=False); now=datetime.now(timezone.utc).isoformat(); v=expected+1
+        with self.connect() as c:
+            if expected==0:
+                cur=c.execute(self.sql('INSERT INTO periods VALUES (?,?,?,?,?) ON CONFLICT(person,period) DO NOTHING'),(person,period,payload,v,now))
+            else:
+                cur=c.execute(self.sql('UPDATE periods SET payload=?,version=?,updated=? WHERE person=? AND period=? AND version=?'),(payload,v,now,person,period,expected))
+            if cur.rowcount!=1: raise ValueError('El registro cambió en otra sesión. Recarga antes de guardar.')
+            c.execute(self.sql('INSERT INTO revisions VALUES (?,?,?,?,?)'),(person,period,payload,v,now))
+        warning=None
+        if not self.url:
+            try:
+                folder=Path(os.environ.get('ATTENDANCE_BACKUPS',str(self.path.parent/'respaldos'))).expanduser(); folder.mkdir(parents=True,exist_ok=True)
+                target=folder/f"asistencia_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}.sqlite3"
+                with sqlite3.connect(self.path) as src, sqlite3.connect(target) as dst: src.backup(dst)
+            except Exception: warning='Guardado correcto, pero falló el respaldo local.'
+        return v,warning
