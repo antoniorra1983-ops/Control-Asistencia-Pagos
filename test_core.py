@@ -1,6 +1,6 @@
 import unittest, tempfile
 from pathlib import Path
-from attendance_payroll_engine import new_days, payment, normalize_discounts, Store, correct_paid_holidays, validate, recurring_for_month, stopped_discounts, merge_month_discounts, discount_update_payload
+from attendance_payroll_engine import new_days, payment, normalize_discounts, Store, correct_paid_holidays, validate, recurring_for_month, stopped_discounts, merge_month_discounts, discount_update_payload, payment_settings
 
 class TestPayroll(unittest.TestCase):
     def test_calendar(self):
@@ -95,6 +95,34 @@ class TestPayroll(unittest.TestCase):
             self.assertEqual(recurring_for_month(db.rows(),'Ana','2027-01')[0]['cuota'],2)
             self.assertEqual(recurring_for_month(db.rows(),'Otra','2027-01'),[])
             self.assertEqual(db.revisions('Ana','2026-12')[1][0]['discounts'],[])
+    def test_fixed_monthly_payment(self):
+        days=new_days('2026-12')
+        days[0]['estado']='Falta'
+        days[1]['atraso']=60
+        data={'rate':5000,'days':days,'payment_mode':'Monto fijo mensual','fixed_amount':600000,'discounts':[{'tipo':'Préstamo','monto':50000},{'tipo':'Otro','detalle':'Descuento','monto':20000}]}
+        result=payment(data)
+        self.assertEqual(result['faltas'],1)
+        self.assertEqual(result['horas_atraso'],1)
+        self.assertEqual(result['descuento_faltas'],0)
+        self.assertEqual(result['descuento_atrasos'],0)
+        self.assertEqual(result['base'],600000)
+        self.assertEqual(result['pago_final'],530000)
+        self.assertIsNone(result['horas_pagadas'])
+        next_month={'rate':5000,'days':new_days('2027-01'),**payment_settings(data)}
+        self.assertEqual(payment(next_month)['pago_final'],600000)
+        self.assertEqual(payment_settings(None),{'payment_mode':'Por hora','fixed_amount':0})
+        self.assertEqual(payment({'rate':5000,'days':days})['pago_final'],875000)
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Store(path=Path(tmp)/'test.sqlite3')
+            db.save('Ana','2026-12',data,0)
+            saved,v,_=db.get('Ana','2026-12')
+            self.assertEqual(saved['payment_mode'],'Monto fijo mensual')
+            self.assertEqual(saved['fixed_amount'],600000)
+            db.save('Ana','2026-12',discount_update_payload(saved,[],[]),v)
+            self.assertEqual(payment(db.get('Ana','2026-12')[0])['pago_final'],600000)
+            self.assertEqual(payment(db.revisions('Ana','2026-12')[1][0])['pago_final'],530000)
+        with self.assertRaises(ValueError):
+            payment_settings({'payment_mode':'Monto fijo mensual','fixed_amount':0})
     def test_discount_and_history(self):
         days=new_days('2026-12')
         days[0]['atraso']=30

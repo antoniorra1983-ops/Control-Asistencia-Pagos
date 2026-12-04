@@ -119,8 +119,26 @@ def discount_update_payload(data, discounts, stops):
     clean=normalize_discounts(discounts)
     return {**data,'discounts':clean,'discount_stops':stopped_discounts([],stops,clean)}
 
+PAYMENT_MODES=['Por hora','Monto fijo mensual']
+
+def payment_settings(data):
+    data=data or {}
+    mode=data.get('payment_mode','Por hora')
+    if mode not in PAYMENT_MODES: raise ValueError('Modalidad de pago inválida.')
+    fixed=data.get('fixed_amount',0)
+    if mode=='Monto fijo mensual':
+        fixed=positive_int(fixed,'Monto fijo mensual',1000000000)
+    else:
+        fixed=0
+    return {'payment_mode':mode,'fixed_amount':fixed}
+
 def payment(data):
+    settings=payment_settings(data)
     result=calc(data['rate'],data['days'])
+    result.update(modalidad_pago=settings['payment_mode'],monto_fijo=settings['fixed_amount'])
+    if settings['payment_mode']=='Monto fijo mensual':
+        fixed=settings['fixed_amount']
+        result.update(base=fixed,base_programada=fixed,descuento_faltas=0,descuento_atrasos=0,pago=fixed,horas_pagadas=None)
     total=sum(d['monto'] for d in normalize_discounts(data.get('discounts',[])))
     result.update(descuentos_adicionales=total,pago_final=max(0,result['pago']-total),saldo_no_descontado=max(0,total-result['pago']))
     return result
@@ -176,7 +194,7 @@ class Store:
         person=person.strip()
         if not person: raise ValueError('Indica el nombre del trabajador.')
         validate(period,data['rate'],data['days'])
-        data={**data,'discounts':normalize_discounts(data.get('discounts',[]))}
+        data={**data,**payment_settings(data),'discounts':normalize_discounts(data.get('discounts',[]))}
         data['discount_stops']=stopped_discounts([],data.get('discount_stops',[]),data['discounts'])
         payload=json.dumps(data,ensure_ascii=False,allow_nan=False); now=datetime.now(timezone.utc).isoformat(); v=expected+1
         with self.connect() as c:
