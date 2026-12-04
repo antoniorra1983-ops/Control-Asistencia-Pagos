@@ -225,7 +225,7 @@ if page in ('Registro mensual','Descuentos adicionales'):
             validate(period,rate,days); result=payment(payload)
         except Exception as e: st.error(str(e)); st.stop()
         with overview:
-            total_card('Pago final estimado',result['pago_final'],'Después de faltas, atrasos y descuentos adicionales' if pay_mode=='Por hora' else 'Monto fijo menos descuentos adicionales')
+            total_card('Pago final',result['pago_final'],'Después de faltas, atrasos y descuentos adicionales' if pay_mode=='Por hora' else 'Monto fijo menos descuentos adicionales')
             a,b,c=st.columns(3)
             a.metric('Base del período',clp(result['base']))
             b.metric('Descuentos asistencia',clp(result['descuento_faltas']+result['descuento_atrasos']))
@@ -235,7 +235,7 @@ if page in ('Registro mensual','Descuentos adicionales'):
         a,b,c,d=st.columns(4); a.metric('Días trabajados',result['trabajados']); b.metric('Días faltados',result['faltas']); c.metric('Horas de atraso',f"{result['horas_atraso']:.2f}"); d.metric('Horas efectivas',f"{result['horas_efectivas']:.2f}")
         a,b,c=st.columns(3); a.metric('Feriados pagados',result['feriados_pagados']); b.metric('Horas de feriados pagados',f"{result['horas_feriados_pagados']:.2f}"); c.metric('Total horas pagadas',f"{result['horas_pagadas']:.2f}" if pay_mode=='Por hora' else 'No aplica')
         a,b,c,d=st.columns(4); a.metric('Monto fijo mensual' if pay_mode=='Monto fijo mensual' else 'Base registrada',clp(result['base'])); b.metric('Descuento faltas',clp(result['descuento_faltas'])); c.metric('Descuento atrasos',clp(result['descuento_atrasos'])); d.metric('Pago antes de adicionales',clp(result['pago']))
-        a,b=st.columns(2); a.metric('Descuentos adicionales',clp(result['descuentos_adicionales'])); b.metric('Pago final estimado',clp(result['pago_final']))
+        a,b=st.columns(2); a.metric('Descuentos adicionales',clp(result['descuentos_adicionales'])); b.metric('Pago final',clp(result['pago_final']))
         if result['saldo_no_descontado']: st.warning(f"Saldo sin descontar: {clp(result['saldo_no_descontado'])}. Sin arrastre automático.")
         if st.button('Guardar mes',type='primary',use_container_width=True):
             try:
