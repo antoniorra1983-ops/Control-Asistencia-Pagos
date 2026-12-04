@@ -114,6 +114,17 @@ def stopped_discounts(previous_ids, prior_stops, current):
     active={d['id'] for d in current if d.get('id')}
     return sorted((set(previous_ids)|set(prior_stops))-active)
 
+def discount_cascade_preview(rows, person, period, series_ids):
+    """Only linked occurrences for the same worker and later periods."""
+    ids=set(series_ids)
+    result=[]
+    for p,m,data,v,t in sorted(rows,key=lambda r:r[1]):
+        if p!=person or m<=period: continue
+        removed=[d for d in data.get('discounts',[]) if d.get('id') in ids]
+        if removed:
+            result.append({'period':m,'version':v,'count':len(removed),'amount':sum(d['monto'] for d in removed)})
+    return result
+
 def discount_update_payload(data, discounts, stops):
     """Update only discount fields; preserve attendance, rate and other metadata."""
     clean=normalize_discounts(discounts)
@@ -190,7 +201,7 @@ class Store:
     def export(self):
         with self.connect() as c: rows=c.execute('SELECT person,period,payload,version,updated FROM revisions ORDER BY person,period,version').fetchall()
         return json.dumps({'format':1,'revisions':[dict(person=p,period=m,data=json.loads(data),version=v,updated=t) for p,m,data,v,t in rows]},ensure_ascii=False,indent=2).encode('utf-8')
-    def save(self,person,period,data,expected):
+    def save(self,person,period,data,expected,cascade_preview=None):
         person=person.strip()
         if not person: raise ValueError('Indica el nombre del trabajador.')
         validate(period,data['rate'],data['days'])
@@ -198,12 +209,38 @@ class Store:
         data['discount_stops']=stopped_discounts([],data.get('discount_stops',[]),data['discounts'])
         payload=json.dumps(data,ensure_ascii=False,allow_nan=False); now=datetime.now(timezone.utc).isoformat(); v=expected+1
         with self.connect() as c:
+            # Serialize writes for the same worker, including newly created periods.
+            if self.url:
+                c.execute('SELECT pg_advisory_xact_lock(hashtext(%s))',(person,))
+            else:
+                c.execute('BEGIN IMMEDIATE')
+            existing_rows=c.execute(self.sql('SELECT period,payload,version,updated FROM periods WHERE person=? ORDER BY period'),(person,)).fetchall()
+            snapshots=[(person,m,json.loads(raw),ver,t) for m,raw,ver,t in existing_rows]
+            stored=next((d for p,m,d,ver,t in snapshots if m==period),{})
+            prior_stops={str(i) for p,m,d,ver,t in snapshots if m<period for i in d.get('discount_stops',[])}
+            existing_ids={d.get('id') for d in stored.get('discounts',[]) if d.get('id')}
+            submitted_ids={d['id'] for d in data['discounts'] if d['id']}
+            if (submitted_ids-existing_ids)&prior_stops:
+                raise ValueError('Un descuento fue eliminado en otro mes. Recarga antes de guardar.')
+            cascade_ids=set(data['discount_stops']) if cascade_preview is not None else set()
+            actual_preview=discount_cascade_preview(snapshots,person,period,cascade_ids)
+            if cascade_preview is not None and actual_preview!=cascade_preview:
+                raise ValueError('Cambió un mes posterior. Recarga y confirma nuevamente.')
             if expected==0:
                 cur=c.execute(self.sql('INSERT INTO periods VALUES (?,?,?,?,?) ON CONFLICT(person,period) DO NOTHING'),(person,period,payload,v,now))
             else:
                 cur=c.execute(self.sql('UPDATE periods SET payload=?,version=?,updated=? WHERE person=? AND period=? AND version=?'),(payload,v,now,person,period,expected))
             if cur.rowcount!=1: raise ValueError('El registro cambió en otra sesión. Recarga antes de guardar.')
             c.execute(self.sql('INSERT INTO revisions VALUES (?,?,?,?,?)'),(person,period,payload,v,now))
+            for impact in actual_preview:
+                m=impact['period']; previous_version=impact['version']
+                future=next(d for p,pm,d,ver,t in snapshots if pm==m)
+                corrected={**future,'discounts':[d for d in future.get('discounts',[]) if d.get('id') not in cascade_ids]}
+                new_payload=json.dumps(corrected,ensure_ascii=False,allow_nan=False)
+                next_version=previous_version+1
+                cur=c.execute(self.sql('UPDATE periods SET payload=?,version=?,updated=? WHERE person=? AND period=? AND version=?'),(new_payload,next_version,now,person,m,previous_version))
+                if cur.rowcount!=1: raise ValueError('Un mes posterior cambió. No se guardó ninguna eliminación.')
+                c.execute(self.sql('INSERT INTO revisions VALUES (?,?,?,?,?)'),(person,m,new_payload,next_version,now))
         warning=None
         if not self.url:
             try:

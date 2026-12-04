@@ -1,6 +1,6 @@
 import unittest, tempfile
 from pathlib import Path
-from attendance_payroll_engine import new_days, payment, normalize_discounts, Store, correct_paid_holidays, validate, recurring_for_month, stopped_discounts, merge_month_discounts, discount_update_payload, payment_settings
+from attendance_payroll_engine import new_days, payment, normalize_discounts, Store, correct_paid_holidays, validate, recurring_for_month, stopped_discounts, merge_month_discounts, discount_update_payload, payment_settings, discount_cascade_preview
 
 class TestPayroll(unittest.TestCase):
     def test_calendar(self):
@@ -47,10 +47,11 @@ class TestPayroll(unittest.TestCase):
             self.assertEqual(len(feb),1)
             self.assertEqual(feb[0]['cuota'],3)
             self.assertEqual(recurring_for_month(db.rows(),'Prueba','2027-03'),[])
-            # A pre-existing future snapshot must not revive a terminated series.
-            db.save('Prueba','2027-02',{'rate':5000,'days':new_days('2027-02'),'discounts':[january[1]]},0)
-            self.assertEqual(recurring_for_month(db.rows(),'Prueba','2027-03'),[])
-            self.assertEqual(len(db.get('Prueba','2027-02')[0]['discounts']),1)
+            # A stale new month cannot revive a terminated series.
+            with self.assertRaises(ValueError):
+                db.save('Prueba','2027-02',{'rate':5000,'days':new_days('2027-02'),'discounts':[january[1]]},0)
+            legacy_rows=db.rows()+[('Prueba','2027-02',{'discounts':[january[1]]},1,'')]
+            self.assertEqual(recurring_for_month(legacy_rows,'Prueba','2027-03'),[])
             self.assertEqual(len(db.get('Prueba','2026-12')[0]['discounts']),3)
             self.assertEqual(len(db.get('Prueba','2027-01')[0]['discounts']),1)
             self.assertEqual(payment(db.get('Prueba','2026-12')[0])['descuentos_adicionales'],80000)
@@ -95,6 +96,44 @@ class TestPayroll(unittest.TestCase):
             self.assertEqual(recurring_for_month(db.rows(),'Ana','2027-01')[0]['cuota'],2)
             self.assertEqual(recurring_for_month(db.rows(),'Otra','2027-01'),[])
             self.assertEqual(db.revisions('Ana','2026-12')[1][0]['discounts'],[])
+    def test_delete_series_cascade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Store(path=Path(tmp)/'test.sqlite3')
+            loan={'tipo':'Préstamo','detalle':'Crédito','monto':50000,'modalidad':'Cuotas','cuotas':4}
+            permanent={'tipo':'Otro','detalle':'Permanente','monto':10000,'modalidad':'Permanente'}
+            original={'rate':5000,'days':new_days('2026-12'),'payment_mode':'Monto fijo mensual','fixed_amount':600000,'discounts':[loan,permanent]}
+            db.save('Ana','2026-12',original,0)
+            orig,v,_=db.get('Ana','2026-12')
+            loan_id,perm_id=[d['id'] for d in orig['discounts']]
+            for month in ('2027-01','2027-02'):
+                future={**original,'days':new_days(month),'discounts':recurring_for_month(db.rows(),'Ana',month)+[{'tipo':'Anticipo','monto':20000}]}
+                future['days'][4]['atraso']=0
+                db.save('Ana',month,future,0)
+            db.save('Otra','2027-01',{**original,'days':new_days('2027-01'),'discounts':orig['discounts']},0)
+            before=db.get('Ana','2027-01')[0]
+            corrected=discount_update_payload(orig,[orig['discounts'][1]],[loan_id])
+            preview=discount_cascade_preview(db.rows(),'Ana','2026-12',[loan_id])
+            self.assertEqual([d['period'] for d in preview],['2027-01','2027-02'])
+            with self.assertRaises(ValueError):
+                db.save('Ana','2026-12',corrected,v,cascade_preview=[])
+            self.assertEqual(len(db.get('Ana','2026-12')[0]['discounts']),2)
+            db.save('Ana','2026-12',corrected,v,cascade_preview=preview)
+            for month in ('2027-01','2027-02'):
+                saved,ver,_=db.get('Ana',month)
+                self.assertEqual(ver,2)
+                self.assertEqual(payment(saved)['pago_final'],570000)
+                self.assertEqual([d['id'] for d in saved['discounts']],[perm_id,None])
+                self.assertEqual(len(db.revisions('Ana',month)),2)
+            self.assertEqual(db.get('Ana','2027-01')[0]['days'],before['days'])
+            self.assertEqual(db.get('Otra','2027-01')[1],1)
+            self.assertEqual(payment(db.revisions('Ana','2026-12')[1][0])['pago_final'],540000)
+            self.assertEqual([d['id'] for d in recurring_for_month(db.rows(),'Ana','2027-03')],[perm_id])
+            # The same cascade works for a permanent deduction.
+            current,v,_=db.get('Ana','2026-12')
+            removed=discount_update_payload(current,[],[loan_id,perm_id])
+            db.save('Ana','2026-12',removed,v,cascade_preview=discount_cascade_preview(db.rows(),'Ana','2026-12',[loan_id,perm_id]))
+            self.assertEqual(payment(db.get('Ana','2027-01')[0])['pago_final'],580000)
+            self.assertEqual(recurring_for_month(db.rows(),'Ana','2027-03'),[])
     def test_fixed_monthly_payment(self):
         days=new_days('2026-12')
         days[0]['estado']='Falta'

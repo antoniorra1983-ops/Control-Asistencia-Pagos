@@ -1,7 +1,7 @@
 import os, datetime, io, hmac, hashlib, json
 import pandas as pd
 import streamlit as st
-from attendance_payroll_engine import Store, new_days, calc, validate, STATES, DISCOUNT_TYPES, normalize_discounts, payment, correct_paid_holidays, DISCOUNT_MODES, DISCOUNT_COLS, recurring_for_month, stopped_discounts, merge_month_discounts, discount_update_payload, PAYMENT_MODES, payment_settings
+from attendance_payroll_engine import Store, new_days, calc, validate, STATES, DISCOUNT_TYPES, normalize_discounts, payment, correct_paid_holidays, DISCOUNT_MODES, DISCOUNT_COLS, recurring_for_month, stopped_discounts, merge_month_discounts, discount_update_payload, PAYMENT_MODES, payment_settings, discount_cascade_preview
 
 st.set_page_config(page_title='Control de asistencia y pagos',page_icon='📋',layout='wide')
 MONTHS=['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre']
@@ -114,7 +114,7 @@ if page in ('Registro mensual','Descuentos adicionales'):
             previous_ids=[d['id'] for d in initial if d.get('id')]
             stops=stopped_discounts(previous_ids,old_stops,discounts)
             if set(stops)-set(old_stops):
-                st.warning('Al guardar se finalizarán los descuentos recurrentes eliminados o convertidos en únicos, desde este mes. Los meses ya guardados no cambian.')
+                st.warning('Al guardar se finalizarán las series eliminadas desde este mes y se quitarán sus repeticiones vinculadas de los meses posteriores.')
             recurring=[{'Concepto':d['tipo'],'Detalle':d['detalle'],'Modalidad':d['modalidad'],'Cuota':f"{d['cuota']}/{d['cuotas']}" if d['modalidad']=='Cuotas' else 'Permanente','Cuotas restantes después del mes':d['cuotas']-d['cuota'] if d['modalidad']=='Cuotas' else '—','Monto mensual ($)':d['monto']} for d in discounts if d['modalidad']!='Único']
             if recurring: st.dataframe(pd.DataFrame(recurring),hide_index=True,use_container_width=True)
             payload=discount_update_payload(data,discounts,stops)
@@ -122,25 +122,30 @@ if page in ('Registro mensual','Descuentos adicionales'):
         except Exception as e: st.error(str(e)); st.stop()
         st.metric('Total descuentos adicionales del mes',clp(result['descuentos_adicionales']))
         pending_stops=set(stops)-set(old_stops)
-        requires_confirmation=bool(delete_count or pending_stops)
+        cascade_preview=discount_cascade_preview(rows,person,period,stops)
+        requires_confirmation=bool(delete_count or pending_stops or cascade_preview)
         confirmed=True
         if requires_confirmation:
-            st.warning('La eliminación afectará al trabajador y mes seleccionados. Si es un préstamo en cuotas o descuento permanente, dejará de arrastrarse a nuevos meses desde este período. Las versiones anteriores y los meses ya guardados no se borran.')
+            st.warning('La eliminación quitará el descuento del mes seleccionado y todas sus repeticiones vinculadas en meses posteriores, incluso si están guardados. Se recalcularán sus pagos. No se tocarán otros descuentos, asistencia ni meses anteriores. Las versiones previas se conservan.')
             if marked_rows:
                 st.dataframe(pd.DataFrame([{'Concepto':d.get('tipo'),'Detalle':d.get('detalle'),'Monto ($)':d.get('monto'),'Modalidad':d.get('modalidad')} for d in marked_rows]),hide_index=True,use_container_width=True)
-            confirmation_key=hashlib.sha256(json.dumps({'removed':marked_rows,'kept':raw_discounts,'stops':sorted(pending_stops),'count':delete_count},sort_keys=True,ensure_ascii=False,default=str).encode()).hexdigest()[:20]
+            if cascade_preview:
+                st.caption('Meses posteriores guardados que se corregirán:')
+                st.dataframe(pd.DataFrame([{'Mes':d['period'],'Descuentos a quitar':d['count'],'Monto de descuentos a quitar ($)':d['amount']} for d in cascade_preview]),hide_index=True,use_container_width=True)
+            confirmation_key=hashlib.sha256(json.dumps({'removed':marked_rows,'kept':raw_discounts,'stops':sorted(pending_stops),'count':delete_count,'cascade':cascade_preview},sort_keys=True,ensure_ascii=False,default=str).encode()).hexdigest()[:20]
             confirmed=st.checkbox('Confirmo eliminar los descuentos indicados',key='confirm-delete|'+basekey+'|'+confirmation_key)
         prior_terminations={str(ident) for p,month,saved,v,t in rows if p==person and month<period for ident in saved.get('discount_stops',[])}
         if any(d.get('id') in prior_terminations for d in discounts):
-            st.warning('Este mes guardado contiene descuentos que fueron finalizados en un mes anterior. Si corresponde corregir este registro, márcalos para eliminar y guarda. No se cambian los meses históricos automáticamente.')
+            st.warning('Este mes guardado contiene descuentos que fueron finalizados en un mes anterior. Corresponde a una eliminación anterior a esta mejora. Puedes corregir desde el mes donde se eliminó originalmente, guardando y confirmando la eliminación de las repeticiones, o marcar aquí para eliminar.')
         if not version:
             st.caption('Al guardar descuentos de un mes nuevo, se crea un registro inicial con el calendario normal y la modalidad de pago y monto o valor HH del último mes anterior (o valor HH cero si no existe). Podrás completar asistencia después.')
         if conflicts: st.warning('Revisa las coincidencias antes de confirmar los descuentos.')
         if st.button('Guardar descuentos',type='primary',disabled=not confirmed):
             try:
-                v,warning=db.save(person,period,payload,version)
+                v,warning=db.save(person,period,payload,version,cascade_preview=cascade_preview)
                 st.session_state['selected_after_save']=person
-                st.session_state['flash']=(f'Descuentos de {person} guardados para {period} (versión {v}).',warning)
+                suffix=f' Se corrigieron {len(cascade_preview)} meses posteriores.' if cascade_preview else ''
+                st.session_state['flash']=(f'Descuentos de {person} guardados para {period} (versión {v}).'+suffix,warning)
                 st.rerun()
             except Exception: st.error('No se guardaron los descuentos. Revisa la conexión o recarga si hubo una modificación simultánea.')
         st.subheader('Historial de descuentos de esta persona')
