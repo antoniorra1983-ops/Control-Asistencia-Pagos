@@ -47,6 +47,10 @@ class TestPayroll(unittest.TestCase):
             self.assertEqual(len(feb),1)
             self.assertEqual(feb[0]['cuota'],3)
             self.assertEqual(recurring_for_month(db.rows(),'Prueba','2027-03'),[])
+            # A pre-existing future snapshot must not revive a terminated series.
+            db.save('Prueba','2027-02',{'rate':5000,'days':new_days('2027-02'),'discounts':[january[1]]},0)
+            self.assertEqual(recurring_for_month(db.rows(),'Prueba','2027-03'),[])
+            self.assertEqual(len(db.get('Prueba','2027-02')[0]['discounts']),1)
             self.assertEqual(len(db.get('Prueba','2026-12')[0]['discounts']),3)
             self.assertEqual(len(db.get('Prueba','2027-01')[0]['discounts']),1)
             self.assertEqual(payment(db.get('Prueba','2026-12')[0])['descuentos_adicionales'],80000)

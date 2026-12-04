@@ -67,14 +67,16 @@ def month_index(period):
 def recurring_for_month(rows, person, period):
     # Cada registro mensual guardado es una instantánea; las bajas son eventos explícitos.
     # Ignorar meses posteriores y nunca alterar un registro histórico al consultarlo.
-    latest={}
+    latest={}; terminated=set()
     for p,m,data,v,t in sorted(rows,key=lambda r:r[1]):
         if p!=person or m>=period: continue
-        for d in normalize_discounts(data.get('discounts',[])):
-            if d['id']:
-                latest[d['id']]=(m,d)
         for ident in data.get('discount_stops',[]):
-            latest[str(ident)]=(m,None)
+            ident=str(ident)
+            terminated.add(ident)
+            latest.pop(ident,None)
+        for d in normalize_discounts(data.get('discounts',[])):
+            if d['id'] and d['id'] not in terminated:
+                latest[d['id']]=(m,d)
     result=[]
     for m,d in latest.values():
         if d is None: continue
