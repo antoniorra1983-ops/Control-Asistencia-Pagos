@@ -1,6 +1,6 @@
 import unittest, tempfile
 from pathlib import Path
-from attendance_payroll_engine import new_days, payment, normalize_discounts, Store, correct_paid_holidays, validate, recurring_for_month, stopped_discounts
+from attendance_payroll_engine import new_days, payment, normalize_discounts, Store, correct_paid_holidays, validate, recurring_for_month, stopped_discounts, merge_month_discounts
 
 class TestPayroll(unittest.TestCase):
     def test_calendar(self):
@@ -56,6 +56,25 @@ class TestPayroll(unittest.TestCase):
             self.assertEqual(payment(db.get('Prueba','2026-12')[0])['descuentos_adicionales'],80000)
         with self.assertRaises(ValueError):
             normalize_discounts([{'tipo':'Préstamo','monto':10,'modalidad':'Cuotas','cuotas':0}])
+    def test_merge_existing_month(self):
+        loan=normalize_discounts([{'tipo':'Préstamo','detalle':'Crédito','monto':50000,'modalidad':'Cuotas','cuotas':3}])[0]
+        scheduled=[{**loan,'cuota':2}]
+        legacy=[{'tipo':'Anticipo','detalle':'','monto':20000}]
+        merged,added,linked,conflicts=merge_month_discounts(legacy,[],scheduled)
+        self.assertEqual(len(merged),2)
+        self.assertEqual(merged[1]['cuota'],2)
+        self.assertEqual(len(added),1)
+        self.assertEqual(legacy,[{'tipo':'Anticipo','detalle':'','monto':20000}])
+        again,added,linked,conflicts=merge_month_discounts(merged,[],scheduled)
+        self.assertEqual(again,merged)
+        self.assertEqual(added,[])
+        self.assertEqual(merge_month_discounts([], [loan['id']],scheduled)[0],[])
+        duplicate=[{'tipo':'Préstamo','detalle':'Crédito','monto':50000}]
+        result,added,linked,conflicts=merge_month_discounts(duplicate,[],scheduled)
+        self.assertEqual(len(result),1)
+        self.assertEqual(result[0]['cuota'],2)
+        self.assertEqual(len(linked),1)
+        self.assertEqual(normalize_discounts([{'tipo':'Préstamo','monto':50000,'modalidad':'Único','cuotas':3}])[0]['modalidad'],'Cuotas')
     def test_discount_and_history(self):
         days=new_days('2026-12')
         days[0]['atraso']=30

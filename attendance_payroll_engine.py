@@ -45,6 +45,7 @@ def normalize_discounts(items):
         amount=positive_int(raw,'Monto del descuento',1000000000)
         if kind=='Otro' and not note: raise ValueError('Describe el concepto de otros descuentos.')
         mode=str(item.get('modalidad') or 'Único')
+        if mode=='Único' and item.get('cuotas') not in (None,'',0): mode='Cuotas'
         if mode not in DISCOUNT_MODES: raise ValueError('Selecciona una modalidad de descuento.')
         ident=str(item.get('id') or '')
         total=None; current=None
@@ -86,6 +87,28 @@ def recurring_for_month(rows, person, period):
             d={**d,'cuota':current}
         result.append(dict(d))
     return result
+
+def merge_month_discounts(saved, stops, scheduled):
+    """Prepare editable snapshot, preserving saved items and explicit terminations."""
+    existing=normalize_discounts(saved)
+    active={d['id'] for d in existing if d['id']}
+    blocked=set(stops)
+    added=[]; linked=[]; conflicts=[]
+    def signature(d):
+        return (d['tipo'],d['detalle'].strip().casefold(),d['monto'])
+    candidates=[d for d in scheduled if d['id'] not in active|blocked]
+    for d in candidates:
+        matches=[i for i,row in enumerate(existing) if row['modalidad']=='Único' and signature(row)==signature(d)]
+        if matches:
+            same=[x for x in candidates if signature(x)==signature(d)]
+            if len(matches)==1 and len(same)==1:
+                existing[matches[0]]=dict(d); linked.append(d)
+            else:
+                conflicts.append(d)
+        else:
+            existing.append(dict(d)); added.append(d)
+        active.add(d['id'])
+    return existing,added,linked,conflicts
 
 def stopped_discounts(previous_ids, prior_stops, current):
     active={d['id'] for d in current if d.get('id')}

@@ -1,7 +1,7 @@
-import os, datetime, io, hmac
+import os, datetime, io, hmac, hashlib, json
 import pandas as pd
 import streamlit as st
-from attendance_payroll_engine import Store, new_days, calc, validate, STATES, DISCOUNT_TYPES, normalize_discounts, payment, correct_paid_holidays, DISCOUNT_MODES, DISCOUNT_COLS, recurring_for_month, stopped_discounts
+from attendance_payroll_engine import Store, new_days, calc, validate, STATES, DISCOUNT_TYPES, normalize_discounts, payment, correct_paid_holidays, DISCOUNT_MODES, DISCOUNT_COLS, recurring_for_month, stopped_discounts, merge_month_discounts
 
 st.set_page_config(page_title='Control de asistencia y pagos',page_icon='📋',layout='wide')
 MONTHS=['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre']
@@ -69,7 +69,7 @@ if page=='Registro mensual':
     if data is None:
         prior=next((r[2] for r in rows if r[0]==person and r[1]<period),None)
         default_hours=prior.get('default_hours',8.0) if prior else 8.0
-        data={'rate':prior['rate'] if prior else 0,'default_hours':default_hours,'days':new_days(period,default_hours),'discounts':recurring_for_month(rows,person,period),'discount_stops':[]}
+        data={'rate':prior['rate'] if prior else 0,'default_hours':default_hours,'days':new_days(period,default_hours),'discounts':[],'discount_stops':[]}
     else: st.caption(f'Registro guardado · versión {version} · {updated[:10]} (UTC)')
     st.info('Los meses nuevos parten con lunes a viernes trabajados, feriados nacionales de lunes a viernes pagados y sábados y domingos como descanso no pagado. Modifica únicamente las excepciones y pulsa Guardar mes. Los días futuros son una estimación. Los registros existentes se mantienen sin cambios.')
     a,b=st.columns(2)
@@ -99,30 +99,28 @@ if page=='Registro mensual':
     edited=st.data_editor(df,hide_index=True,num_rows='fixed',disabled=['fecha','dia'],key='editor'+basekey+str(st.session_state.get(resetkey,0)),use_container_width=True,height=480,column_config={'fecha':'Fecha','dia':'Día','estado':st.column_config.SelectboxColumn('Asistencia',options=STATES,required=True),'horas':st.column_config.NumberColumn('Horas programadas',min_value=0.0,max_value=24.0,step=0.25,required=True),'atraso':st.column_config.NumberColumn('Atraso (min)',min_value=0,max_value=1440,step=1,required=True),'observacion':'Observación'})
     days=edited.drop(columns='dia').fillna({'observacion':''}).to_dict('records'); st.session_state['last'+basekey]=days
     st.subheader('Préstamos y otros descuentos')
-    st.caption('Monto por mes o por cuota, en pesos. Único: solo este mes. Cuotas: indica el número total y el programa avanza una cuota por mes calendario. Permanente: se mantiene hasta eliminarlo de un mes y guardar.')
+    st.caption('Monto mensual o por cuota. Elige Cuotas e indica el total; si ingresas un número de cuotas, se interpreta como Cuotas incluso si figura Único. Permanente se mantiene hasta eliminarlo de un mes y guardar. Único sin cuotas solo se aplica a este mes.')
     st.caption('Si omites un mes, la numeración avanza igualmente por calendario; revisa los meses omitidos. Abrir, recargar o volver a guardar un mes no aumenta la cuota. No hay cobro ni guardado automático.')
-    initial=normalize_discounts(data.get('discounts',[]))
     old_stops=data.get('discount_stops',[])
-    dsource='dsource'+basekey; dlast='dlast'+basekey; dreset='dreset'+basekey
-    source_discounts=st.session_state.get(dsource,initial)
-    if version:
-        current_rows=st.session_state.get(dlast,source_discounts)
-        current_ids={str(d['id']) for d in current_rows if d.get('id')}
-        known_ids={d['id'] for d in initial+source_discounts if d.get('id')}
-        candidates=[d for d in recurring_for_month(rows,person,period) if d['id'] not in current_ids|known_ids|set(old_stops)]
-        if candidates:
-            st.info('Existen descuentos recurrentes de meses anteriores que no están en este mes guardado. Puedes incorporarlos sin modificar los demás registros. Revisa si ya ingresaste alguno manualmente para no duplicarlo.')
-            if st.button('Incorporar descuentos recurrentes pendientes'):
-                st.session_state[dsource]=current_rows+candidates
-                st.session_state[dreset]=st.session_state.get(dreset,0)+1
-                source_discounts=st.session_state[dsource]
+    scheduled=recurring_for_month(rows,person,period)
+    initial,added,linked,conflicts=merge_month_discounts(data.get('discounts',[]),old_stops,scheduled)
+    source_discounts=initial
+    if added:
+        st.success(f'{len(added)} descuento(s) recurrente(s) incorporado(s) automáticamente de meses anteriores. Guarda el mes para conservar el nuevo cálculo.')
+    if linked:
+        st.info(f'{len(linked)} descuento(s) manual(es) idéntico(s) vinculado(s) a sus cuotas o permanencias, sin sumar nuevamente el importe. Revisa antes de guardar.')
+    if conflicts:
+        st.warning('Hay descuentos manuales coincidentes con varias recurrencias. No se agregaron para evitar duplicar cobros. Revisa los conceptos antes de guardar.')
+        st.dataframe(pd.DataFrame(conflicts).drop(columns='id'),hide_index=True)
+    # Regenerate widget identity when the persisted schedule changes, not on every rerun.
+    signature=hashlib.sha256(json.dumps(initial,sort_keys=True,ensure_ascii=False).encode()).hexdigest()[:16]
+    discount_key='discounts-v2|'+basekey+'|'+signature
     discount_df=pd.DataFrame(source_discounts,columns=DISCOUNT_COLS).astype({'id':'string','tipo':'string','detalle':'string','monto':'Int64','modalidad':'string','cuotas':'Int64','cuota':'Int64'})
-    edited_discounts=st.data_editor(discount_df,hide_index=True,num_rows='dynamic',disabled=['id','cuota'],key='discounts'+basekey+str(st.session_state.get(dreset,0)),use_container_width=True,column_config={'id':None,'tipo':st.column_config.SelectboxColumn('Concepto',options=DISCOUNT_TYPES,required=True),'detalle':st.column_config.TextColumn('Detalle'),'monto':st.column_config.NumberColumn('Monto mensual ($)',min_value=1,max_value=1000000000,step=1,required=True),'modalidad':st.column_config.SelectboxColumn('Modalidad',options=DISCOUNT_MODES,default='Único',required=True),'cuotas':st.column_config.NumberColumn('N° total cuotas',min_value=1,max_value=600,step=1),'cuota':st.column_config.NumberColumn('Cuota actual',format='%d')})
+    edited_discounts=st.data_editor(discount_df,hide_index=True,num_rows='dynamic',disabled=['id','cuota'],key=discount_key,use_container_width=True,column_config={'id':None,'tipo':st.column_config.SelectboxColumn('Concepto',options=DISCOUNT_TYPES,required=True),'detalle':st.column_config.TextColumn('Detalle'),'monto':st.column_config.NumberColumn('Monto mensual ($)',min_value=1,max_value=1000000000,step=1,required=True),'modalidad':st.column_config.SelectboxColumn('Modalidad',options=DISCOUNT_MODES,default='Único',required=True),'cuotas':st.column_config.NumberColumn('N° total cuotas',min_value=1,max_value=600,step=1),'cuota':st.column_config.NumberColumn('Cuota actual',format='%d')})
     raw_discounts=edited_discounts.astype(object).where(pd.notna(edited_discounts),None).to_dict('records')
-    st.session_state[dlast]=raw_discounts
     try:
         discounts=normalize_discounts(raw_discounts)
-        previous_ids=[d['id'] for d in initial+source_discounts if d.get('id')]
+        previous_ids=[d['id'] for d in initial if d.get('id')]
         stops=stopped_discounts(previous_ids,old_stops,discounts)
         if set(stops)-set(old_stops):
             st.warning('Al guardar se finalizarán los descuentos recurrentes eliminados o convertidos en únicos, desde este mes. Los meses ya guardados no cambian.')
