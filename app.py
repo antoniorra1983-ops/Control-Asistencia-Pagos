@@ -1,7 +1,7 @@
 import os, datetime, io, hmac
 import pandas as pd
 import streamlit as st
-from core import Store, new_days, calc, validate, STATES, DISCOUNT_TYPES, normalize_discounts, payment
+from core import Store, new_days, calc, validate, STATES, DISCOUNT_TYPES, normalize_discounts, payment, correct_paid_holidays
 
 st.set_page_config(page_title='Control de asistencia y pagos',page_icon='📋',layout='wide')
 MONTHS=['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre']
@@ -71,7 +71,7 @@ if page=='Registro mensual':
         default_hours=prior.get('default_hours',8.0) if prior else 8.0
         data={'rate':prior['rate'] if prior else 0,'default_hours':default_hours,'days':new_days(period,default_hours)}
     else: st.caption(f'Registro guardado · versión {version} · {updated[:10]} (UTC)')
-    st.info('Los meses nuevos parten con lunes a viernes trabajados y sábados, domingos y feriados nacionales de Chile como descanso. Modifica únicamente las excepciones y pulsa Guardar mes. Los días futuros son una estimación. Los registros existentes se mantienen sin cambios.')
+    st.info('Los meses nuevos parten con lunes a viernes trabajados, feriados nacionales de lunes a viernes pagados y sábados y domingos como descanso no pagado. Modifica únicamente las excepciones y pulsa Guardar mes. Los días futuros son una estimación. Los registros existentes se mantienen sin cambios.')
     a,b=st.columns(2)
     rate=a.number_input('Valor HH ($ CLP)',min_value=0,max_value=100000000,value=int(data['rate']),step=100,key='rate'+basekey)
     hours=b.number_input('Jornada de referencia (horas)',min_value=0.5,max_value=24.0,value=float(data.get('default_hours',8.0)),step=0.5,key='hours'+basekey)
@@ -86,6 +86,14 @@ if page=='Registro mensual':
             source=st.session_state.get('last'+basekey,data['days'])
             defaults={d['fecha']:d for d in new_days(period,hours)}
             st.session_state['source'+basekey]=[{**d,**defaults[d['fecha']],'observacion':d['observacion'] or defaults[d['fecha']]['observacion']} if d['estado']=='Sin registrar' else d for d in source]
+    if version:
+        current=st.session_state.get('last'+basekey,data['days'])
+        corrected=correct_paid_holidays(period,current,hours)
+        if corrected!=current:
+            st.caption('Hay feriados de lunes a viernes marcados como descanso o pendientes. Puedes corregirlos sin modificar faltas, atrasos ni otros días.')
+            if st.button('Corregir feriados pagados de este mes'):
+                st.session_state[resetkey]=st.session_state.get(resetkey,0)+1
+                st.session_state['source'+basekey]=corrected
     source=st.session_state.get('source'+basekey,data['days'])
     df=pd.DataFrame(source); df.insert(1,'dia',[WEEK[datetime.date.fromisoformat(d).weekday()] for d in df.fecha])
     edited=st.data_editor(df,hide_index=True,num_rows='fixed',disabled=['fecha','dia'],key='editor'+basekey+str(st.session_state.get(resetkey,0)),use_container_width=True,height=480,column_config={'fecha':'Fecha','dia':'Día','estado':st.column_config.SelectboxColumn('Asistencia',options=STATES,required=True),'horas':st.column_config.NumberColumn('Horas programadas',min_value=0.0,max_value=24.0,step=0.25,required=True),'atraso':st.column_config.NumberColumn('Atraso (min)',min_value=0,max_value=1440,step=1,required=True),'observacion':'Observación'})
@@ -102,6 +110,7 @@ if page=='Registro mensual':
     st.subheader('Resumen del mes')
     if result['pendientes']: st.warning(f"{result['pendientes']} días sin registrar. El pago mostrado es parcial; no incluye días pendientes.")
     a,b,c,d=st.columns(4); a.metric('Días trabajados',result['trabajados']); b.metric('Días faltados',result['faltas']); c.metric('Horas de atraso',f"{result['horas_atraso']:.2f}"); d.metric('Horas efectivas',f"{result['horas_efectivas']:.2f}")
+    a,b,c=st.columns(3); a.metric('Feriados pagados',result['feriados_pagados']); b.metric('Horas de feriados pagados',f"{result['horas_feriados_pagados']:.2f}"); c.metric('Total horas pagadas',f"{result['horas_pagadas']:.2f}")
     a,b,c,d=st.columns(4); a.metric('Base registrada',clp(result['base'])); b.metric('Descuento faltas',clp(result['descuento_faltas'])); c.metric('Descuento atrasos',clp(result['descuento_atrasos'])); d.metric('Pago calculado',clp(result['pago']))
     a,b,c=st.columns(3); a.metric('Pago antes de otros descuentos',clp(result['pago'])); b.metric('Préstamos y otros descuentos',clp(result['descuentos_adicionales'])); c.metric('Pago final calculado',clp(result['pago_final']))
     if result['saldo_no_descontado']: st.warning(f"Descuentos superiores al pago: {clp(result['saldo_no_descontado'])} sin descontar. No se arrastra automáticamente al mes siguiente.")
@@ -115,7 +124,7 @@ elif page=='Historial':
     st.subheader('Historial mensual')
     people=sorted({r[0] for r in rows}); person=st.selectbox('Trabajador',['Todos']+people); records=[r for r in rows if person=='Todos' or r[0]==person]
     if not records: st.info('Todavía no hay meses guardados.'); st.stop()
-    st.dataframe(pd.DataFrame([{'Trabajador':p,'Período':m,'HH':d['rate'],'Trabajados':calc(d['rate'],d['days'])['trabajados'],'Faltas':calc(d['rate'],d['days'])['faltas'],'Atrasos (h)':calc(d['rate'],d['days'])['horas_atraso'],'Pendientes':calc(d['rate'],d['days'])['pendientes'],'Descuentos adicionales ($)':payment(d)['descuentos_adicionales'],'Pago final ($)':payment(d)['pago_final'],'Saldo no descontado ($)':payment(d)['saldo_no_descontado'],'Versión':v} for p,m,d,v,t in records]),hide_index=True,use_container_width=True)
+    st.dataframe(pd.DataFrame([{'Trabajador':p,'Período':m,'HH':d['rate'],'Trabajados':calc(d['rate'],d['days'])['trabajados'],'Faltas':calc(d['rate'],d['days'])['faltas'],'Feriados pagados':payment(d)['feriados_pagados'],'Atrasos (h)':calc(d['rate'],d['days'])['horas_atraso'],'Pendientes':calc(d['rate'],d['days'])['pendientes'],'Descuentos adicionales ($)':payment(d)['descuentos_adicionales'],'Pago final ($)':payment(d)['pago_final'],'Saldo no descontado ($)':payment(d)['saldo_no_descontado'],'Versión':v} for p,m,d,v,t in records]),hide_index=True,use_container_width=True)
     excel_download(records,'historial_asistencia.xlsx')
     idx=st.selectbox('Consultar versiones de un registro',range(len(records)),format_func=lambda i:f'{records[i][0]} · {records[i][1]}'); p,m,*_=records[idx]; rev=db.revisions(p,m)
     idx=st.selectbox('Versión guardada',range(len(rev)),format_func=lambda i:f'Versión {rev[i][1]} · {rev[i][2]}'); d,v,t=rev[idx]; st.metric('Pago final de esta versión',clp(payment(d)['pago_final'])); st.dataframe(pd.DataFrame(d['days']),hide_index=True)

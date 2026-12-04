@@ -4,7 +4,7 @@ from decimal import Decimal, ROUND_HALF_UP
 import json, sqlite3, os
 from pathlib import Path
 
-STATES = ['Sin registrar', 'Trabajado', 'Falta', 'Descanso', 'Permiso pagado']
+STATES = ['Sin registrar', 'Trabajado', 'Falta', 'Descanso', 'Permiso pagado', 'Feriado pagado']
 
 def new_days(period, hours=8):
     import holidays
@@ -13,9 +13,14 @@ def new_days(period, hours=8):
     rows=[]
     for d in range(1,calendar.monthrange(y,m)[1]+1):
         fecha=date(y,m,d)
-        descanso=fecha.weekday()>=5 or fecha in feriados
-        rows.append(dict(fecha=fecha.isoformat(),estado='Descanso' if descanso else 'Trabajado',horas=0.0 if descanso else float(hours),atraso=0,observacion=feriados.get(fecha,'') or ''))
+        descanso=fecha.weekday()>=5
+        estado='Descanso' if descanso else ('Feriado pagado' if fecha in feriados else 'Trabajado')
+        rows.append(dict(fecha=fecha.isoformat(),estado=estado,horas=0.0 if descanso else float(hours),atraso=0,observacion=feriados.get(fecha,'') or ''))
     return rows
+
+def correct_paid_holidays(period, days, hours):
+    defaults={d['fecha']:d for d in new_days(period,hours) if d['estado']=='Feriado pagado'}
+    return [{**d,'estado':'Feriado pagado','horas':float(d['horas']) if float(d['horas'])>0 else float(hours),'atraso':0,'observacion':d['observacion'] or defaults[d['fecha']]['observacion']} if d['fecha'] in defaults and d['estado'] in ('Descanso','Sin registrar') else dict(d) for d in days]
 
 DISCOUNT_TYPES=['Préstamo','Anticipo','Otro']
 
@@ -49,7 +54,7 @@ def validate(period, rate, days):
         h=Decimal(str(d['horas'])); late=Decimal(str(d['atraso']))
         if d['estado'] not in STATES or not 0 <= h <= 24 or not 0 <= late <= h*60 or late != int(late): raise ValueError(f"Datos inválidos en {d['fecha']}.")
         if d['estado'] != 'Trabajado' and late: raise ValueError(f"Solo los días trabajados admiten atrasos: {d['fecha']}.")
-        if d['estado'] in ('Trabajado','Falta','Permiso pagado') and h<=0: raise ValueError(f"Indica las horas programadas de {d['fecha']}.")
+        if d['estado'] in ('Trabajado','Falta','Permiso pagado','Feriado pagado') and h<=0: raise ValueError(f"Indica las horas programadas de {d['fecha']}.")
         if d['estado']=='Descanso' and h != 0: raise ValueError(f"Un descanso debe tener cero horas: {d['fecha']}.")
 
 def calc(rate,days):
@@ -57,9 +62,9 @@ def calc(rate,days):
     money=lambda x: int(x.quantize(Decimal('1'),rounding=ROUND_HALF_UP))
     total=lambda states: sum((D(d['horas']) for d in days if d['estado'] in states),Decimal(0))
     count=lambda s: sum(d['estado']==s for d in days)
-    rate=D(rate); reg=total(['Trabajado','Falta','Permiso pagado']); absent=total(['Falta']); late=sum((D(d['atraso']) for d in days if d['estado']=='Trabajado'),Decimal(0))/60
+    rate=D(rate); reg=total(['Trabajado','Falta','Permiso pagado','Feriado pagado']); absent=total(['Falta']); late=sum((D(d['atraso']) for d in days if d['estado']=='Trabajado'),Decimal(0))/60
     base=money(reg*rate); faltas=money(absent*rate); atrasos=money(late*rate)
-    return dict(programados=sum(d['estado']!='Descanso' and D(d['horas'])>0 for d in days), trabajados=count('Trabajado'), faltas=count('Falta'), pendientes=count('Sin registrar'), permisos=count('Permiso pagado'), horas_atraso=float(late), horas_efectivas=float(total(['Trabajado'])-late), horas_pagadas=float(reg-absent-late), base=base, descuento_faltas=faltas, descuento_atrasos=atrasos, pago=base-faltas-atrasos, base_programada=money(total(['Trabajado','Falta','Permiso pagado','Sin registrar'])*rate))
+    return dict(programados=sum(d['estado']!='Descanso' and D(d['horas'])>0 for d in days), trabajados=count('Trabajado'), faltas=count('Falta'), pendientes=count('Sin registrar'), permisos=count('Permiso pagado'), feriados_pagados=count('Feriado pagado'), horas_feriados_pagados=float(total(['Feriado pagado'])), horas_atraso=float(late), horas_efectivas=float(total(['Trabajado'])-late), horas_pagadas=float(reg-absent-late), base=base, descuento_faltas=faltas, descuento_atrasos=atrasos, pago=base-faltas-atrasos, base_programada=money(total(['Trabajado','Falta','Permiso pagado','Feriado pagado','Sin registrar'])*rate))
 
 class Store:
     def __init__(self, url=None, path=None):
