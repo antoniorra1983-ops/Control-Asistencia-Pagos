@@ -114,6 +114,11 @@ def stopped_discounts(previous_ids, prior_stops, current):
     active={d['id'] for d in current if d.get('id')}
     return sorted((set(previous_ids)|set(prior_stops))-active)
 
+def discount_update_payload(data, discounts, stops):
+    """Update only discount fields; preserve attendance, rate and other metadata."""
+    clean=normalize_discounts(discounts)
+    return {**data,'discounts':clean,'discount_stops':stopped_discounts([],stops,clean)}
+
 def payment(data):
     result=calc(data['rate'],data['days'])
     total=sum(d['monto'] for d in normalize_discounts(data.get('discounts',[])))

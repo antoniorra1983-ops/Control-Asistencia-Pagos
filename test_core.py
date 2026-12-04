@@ -1,6 +1,6 @@
 import unittest, tempfile
 from pathlib import Path
-from attendance_payroll_engine import new_days, payment, normalize_discounts, Store, correct_paid_holidays, validate, recurring_for_month, stopped_discounts, merge_month_discounts
+from attendance_payroll_engine import new_days, payment, normalize_discounts, Store, correct_paid_holidays, validate, recurring_for_month, stopped_discounts, merge_month_discounts, discount_update_payload
 
 class TestPayroll(unittest.TestCase):
     def test_calendar(self):
@@ -75,6 +75,26 @@ class TestPayroll(unittest.TestCase):
         self.assertEqual(result[0]['cuota'],2)
         self.assertEqual(len(linked),1)
         self.assertEqual(normalize_discounts([{'tipo':'Préstamo','monto':50000,'modalidad':'Único','cuotas':3}])[0]['modalidad'],'Cuotas')
+    def test_discount_page_preserves_attendance_and_worker(self):
+        days=new_days('2026-12')
+        days[0]['atraso']=30
+        data={'rate':5000,'default_hours':8,'days':days,'custom':'preserve'}
+        with tempfile.TemporaryDirectory() as tmp:
+            db=Store(path=Path(tmp)/'test.sqlite3')
+            db.save('Ana','2026-12',data,0)
+            db.save('Otra','2026-12',data,0)
+            before,v,_=db.get('Ana','2026-12')
+            after=discount_update_payload(before,[{'tipo':'Préstamo','detalle':'Crédito','monto':50000,'modalidad':'Cuotas','cuotas':3}],[])
+            db.save('Ana','2026-12',after,v)
+            saved,_,_=db.get('Ana','2026-12')
+            self.assertEqual(saved['days'],days)
+            self.assertEqual(saved['rate'],5000)
+            self.assertEqual(saved['custom'],'preserve')
+            self.assertEqual(payment(saved)['descuentos_adicionales'],50000)
+            self.assertEqual(payment(db.get('Otra','2026-12')[0])['descuentos_adicionales'],0)
+            self.assertEqual(recurring_for_month(db.rows(),'Ana','2027-01')[0]['cuota'],2)
+            self.assertEqual(recurring_for_month(db.rows(),'Otra','2027-01'),[])
+            self.assertEqual(db.revisions('Ana','2026-12')[1][0]['discounts'],[])
     def test_discount_and_history(self):
         days=new_days('2026-12')
         days[0]['atraso']=30
