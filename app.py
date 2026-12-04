@@ -1,9 +1,23 @@
 import os, datetime, io, hmac, hashlib, json
+from html import escape
 import pandas as pd
 import streamlit as st
 from attendance_payroll_engine import Store, new_days, calc, validate, STATES, DISCOUNT_TYPES, normalize_discounts, payment, correct_paid_holidays, DISCOUNT_MODES, DISCOUNT_COLS, recurring_for_month, stopped_discounts, merge_month_discounts, discount_update_payload, PAYMENT_MODES, payment_settings, discount_cascade_preview
 
-st.set_page_config(page_title='Control de asistencia y pagos',page_icon='📋',layout='wide')
+st.set_page_config(page_title='Control de asistencia y pagos',page_icon='📋',layout='wide',initial_sidebar_state='expanded')
+st.markdown("<style>\n:root { --cp-navy:#102a43; --cp-ink:#172b4d; --cp-muted:#62748a; --cp-line:#dce5ef; --cp-blue:#176b87; }\n[data-testid=\"stAppViewContainer\"] {background:#f4f7fb;}\n[data-testid=\"stHeader\"] {background:rgba(244,247,251,.96);}\n[data-testid=\"stMainBlockContainer\"], .main .block-container {max-width:1460px;padding-top:2.1rem;padding-bottom:3rem;}\n[data-testid=\"stSidebar\"] {background:#eaf0f6;border-right:1px solid #dce5ef;}\n[data-testid=\"stSidebar\"] [data-testid=\"stSidebarContent\"] {padding-top:.8rem;}\n[data-testid=\"stSidebar\"] [data-testid=\"stRadio\"] label[data-baseweb=\"radio\"] {padding:.35rem .45rem;border-radius:8px;min-height:2.3rem;}\n[data-testid=\"stSidebar\"] [data-testid=\"stRadio\"] label[data-baseweb=\"radio\"]:has(input:checked) {background:#d5e7ef;color:#103e58;font-weight:650;}\n[data-testid=\"stMetric\"] {background:#fff;border:1px solid var(--cp-line);border-radius:12px;padding:.85rem 1rem;min-height:100px;box-shadow:0 2px 5px rgba(16,42,67,.045);}\n[data-testid=\"stMetricLabel\"] {color:var(--cp-muted);}\n[data-testid=\"stMetricLabel\"] p {font-size:.83rem;font-weight:600;}\n[data-testid=\"stMetricValue\"] {font-weight:700;letter-spacing:-.035em;font-size:clamp(1.15rem,2.1vw,1.85rem);font-variant-numeric:tabular-nums;}\n[data-testid=\"stDataFrame\"], [data-testid=\"stDataEditor\"] {border:1px solid var(--cp-line);border-radius:10px;overflow:hidden;background:#fff;}\n[data-testid=\"stForm\"] {background:#fff;border:1px solid var(--cp-line);border-radius:14px;padding:1.2rem;}\n[data-testid=\"stVerticalBlockBorderWrapper\"] {border-color:var(--cp-line);border-radius:12px;}\n[data-testid=\"stAlert\"] {border-radius:10px;}\n[data-testid=\"stButton\"] button, [data-testid=\"stDownloadButton\"] button, [data-testid=\"stFormSubmitButton\"] button {border-radius:8px;font-weight:600;min-height:2.65rem;}\nbutton[kind=\"primary\"] {background:#176b87;border-color:#176b87;color:#fff;}\nbutton[kind=\"primary\"]:hover {background:#11536c;border-color:#11536c;color:#fff;}\nbutton[kind=\"primary\"]:disabled {background:#dde6ee;border-color:#dde6ee;color:#77899a;}\n.cp-hero {background:linear-gradient(115deg,#102a43,#17556c);color:#fff;border-radius:15px;padding:1.2rem 1.5rem;margin:.15rem 0 1.1rem;box-shadow:0 4px 14px rgba(16,42,67,.13);}\n.cp-eyebrow {font-size:.72rem;font-weight:650;letter-spacing:.15em;text-transform:uppercase;color:#b6d7e5;margin-bottom:.35rem;}\n.cp-hero h1 {font-size:clamp(1.45rem,3.4vw,2.25rem);line-height:1.15;letter-spacing:-.035em;color:white!important;margin:0;padding:0;font-weight:700;}\n.cp-hero p {font-size:.87rem;color:#d6e6ef;margin:.45rem 0 0;}\n.cp-navbrand {font-size:1.12rem;font-weight:750;color:#102a43;letter-spacing:-.02em;margin-top:.2rem;}\n.cp-navsub {font-size:.77rem;color:#62748a;margin:.15rem 0 .8rem;}\n.cp-section {font-size:.73rem;letter-spacing:.12em;text-transform:uppercase;color:#62748a;font-weight:700;margin:.8rem 0 .35rem;}\n.cp-context {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem;background:#fff;border:1px solid var(--cp-line);border-radius:10px;padding:.7rem 1rem;margin-bottom:.3rem;color:#172b4d;}\n.cp-context strong {font-size:.95rem;}\n.cp-context span {color:#62748a;font-size:.8rem;}\n.cp-total {background:linear-gradient(115deg,#12354b,#176b87);color:white;border-radius:13px;padding:1rem 1.25rem;margin:.5rem 0 .8rem;box-shadow:0 3px 9px rgba(16,42,67,.12);}\n.cp-total .cp-eyebrow {color:#b9dbe9;}\n.cp-total strong {display:block;font-size:clamp(1.9rem,4vw,2.7rem);line-height:1.15;letter-spacing:-.04em;font-variant-numeric:tabular-nums;}\n.cp-total small {color:#d6e6ef;font-size:.8rem;}\n@media(max-width:640px){[data-testid=\"stMainBlockContainer\"],.main .block-container {padding-top:2.3rem;padding-left:.85rem;padding-right:.85rem;} .cp-hero{padding:1rem;} [data-testid=\"stMetric\"]{min-height:85px;padding:.65rem .8rem;} .cp-total{padding:.8rem 1rem;} }\n</style>",unsafe_allow_html=True)
+
+def hero(title,subtitle):
+    st.markdown(f'<div class="cp-hero"><div class="cp-eyebrow">Gestión de personas</div><h1>{escape(title)}</h1><p>{escape(subtitle)}</p></div>',unsafe_allow_html=True)
+
+def section_label(title):
+    st.markdown(f'<div class="cp-section">{escape(title)}</div>',unsafe_allow_html=True)
+
+def context_strip(person,period,status):
+    st.markdown(f'<div class="cp-context"><strong>{escape(person)} · {escape(period)}</strong><span>{escape(status)}</span></div>',unsafe_allow_html=True)
+
+def total_card(label,amount,note):
+    st.markdown(f'<div class="cp-total"><div class="cp-eyebrow">{escape(label)}</div><strong>{escape(clp(amount))}</strong><small>{escape(note)}</small></div>',unsafe_allow_html=True)
 MONTHS=['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre']
 WEEK=['Lun','Mar','Mié','Jue','Vie','Sáb','Dom']
 def clp(n): return '$'+f'{n:,.0f}'.replace(',','.')
@@ -13,32 +27,45 @@ def secret(key):
 url=os.environ.get('DATABASE_URL') or secret('DATABASE_URL')
 mode=os.environ.get('STORAGE_MODE') or secret('STORAGE_MODE') or 'cloud'
 password=os.environ.get('APP_PASSWORD') or secret('APP_PASSWORD')
-st.title('Control de asistencia y pagos')
 if mode not in ('cloud','local'):
+    hero('Control de asistencia y pagos','Configuración del sistema')
     st.error('STORAGE_MODE inválido.'); st.stop()
 if mode=='cloud' and (not url or not password):
+    hero('Control de asistencia y pagos','Configuración del sistema')
     st.info('Configuración pendiente. Define DATABASE_URL y APP_PASSWORD en los Secrets de Streamlit. No se guardarán registros en almacenamiento temporal.'); st.stop()
 if password and not st.session_state.get('authenticated'):
-    with st.form('login'):
+    hero('Control de asistencia y pagos','Acceso privado · gestión mensual y descuentos')
+    _,login_col,_=st.columns([1,2,1])
+    with login_col.form('login'):
+        st.subheader('Iniciar sesión')
         entered=st.text_input('Contraseña de acceso',type='password')
-        if st.form_submit_button('Ingresar'):
+        if st.form_submit_button('Ingresar',type='primary',use_container_width=True):
             if hmac.compare_digest(entered.encode(),str(password).encode()):
                 st.session_state.authenticated=True; st.rerun()
             else: st.error('Contraseña incorrecta.')
     st.stop()
-try: db=Store(url); rows=db.rows()
+try:
+    with st.spinner('Conectando y recuperando registros…'):
+        db=Store(url); rows=db.rows()
 except Exception:
+    hero('Control de asistencia y pagos','Conexión de datos')
     st.error('No se pudo conectar a la base de datos. No se realizará un guardado alternativo.'); st.stop()
 if 'flash' in st.session_state:
     msg,warning=st.session_state.pop('flash'); st.success(msg)
     if warning: st.warning(warning)
-st.caption('Registro mensual · cálculo de horas · historial de pagos')
 with st.sidebar:
-    page=st.radio('Menú',['Registro mensual','Descuentos adicionales','Historial','Respaldos'])
-    if url: st.success('Base de datos PostgreSQL conectada')
-    else: st.warning('Modo local SQLite. No usar en Streamlit Cloud.')
-    if password and st.button('Cerrar sesión'):
+    st.markdown('<div class="cp-navbrand">Control de pagos</div><div class="cp-navsub">Asistencia y gestión mensual</div>',unsafe_allow_html=True)
+    section_label('Navegación')
+    page=st.radio('Menú',['Registro mensual','Descuentos adicionales','Historial','Respaldos'],label_visibility='collapsed',format_func=lambda p:{'Registro mensual':'▦  Registro mensual','Descuentos adicionales':'▤  Descuentos adicionales','Historial':'◷  Historial','Respaldos':'⇩  Respaldos'}[p])
+    st.divider()
+    filters=st.container()
+    st.divider()
+    section_label('Estado del sistema')
+    if url: st.success('Base de datos conectada')
+    else: st.warning('Modo local SQLite')
+    if password and st.button('Cerrar sesión',use_container_width=True):
         st.session_state.clear(); st.rerun()
+hero(page,{'Registro mensual':'Asistencia, modalidad de pago y resumen del período','Descuentos adicionales':'Préstamos, anticipos, cuotas y descuentos permanentes','Historial':'Consulta de períodos guardados y versiones anteriores','Respaldos':'Exportación y resguardo de los registros'}[page])
 
 def excel_download(records,name):
     summaries=[]; details=[]; discounts=[]
@@ -65,21 +92,24 @@ if page in ('Registro mensual','Descuentos adicionales'):
         st.session_state['shared_worker']=selected_after_save
     if st.session_state.get('shared_worker') not in options:
         st.session_state['shared_worker']=people[0] if people else options[0]
-    a,b,c=st.columns([2,1,1])
-    selected=a.selectbox('Trabajador',options,key='shared_worker')
-    person=a.text_input('Nombre del trabajador',key='shared_new_worker').strip() if selected=='+ Nuevo trabajador' else selected
-    from zoneinfo import ZoneInfo
-    today=datetime.datetime.now(ZoneInfo('America/Santiago')).date()
-    y=b.number_input('Año',2000,2100,today.year,step=1,key='shared_year'); m=c.selectbox('Mes',list(range(1,13)),index=today.month-1,format_func=lambda n:MONTHS[n-1],key='shared_month'); period=f'{y:04d}-{m:02d}'
+    with filters:
+        section_label('Filtros del período')
+        selected=st.selectbox('Trabajador',options,key='shared_worker')
+        person=st.text_input('Nombre del trabajador',key='shared_new_worker').strip() if selected=='+ Nuevo trabajador' else selected
+        from zoneinfo import ZoneInfo
+        today=datetime.datetime.now(ZoneInfo('America/Santiago')).date()
+        y=st.number_input('Año',2000,2100,today.year,step=1,key='shared_year')
+        m=st.selectbox('Mes',list(range(1,13)),index=today.month-1,format_func=lambda n:MONTHS[n-1],key='shared_month')
+        period=f'{y:04d}-{m:02d}'
     if not person: st.info('Indica el trabajador para comenzar.'); st.stop()
     data,version,updated=db.get(person,period); basekey=f'{person}|{period}|{version}'
     if data is None:
         prior=next((r[2] for r in rows if r[0]==person and r[1]<period),None)
         default_hours=prior.get('default_hours',8.0) if prior else 8.0
         data={'rate':prior['rate'] if prior else 0,'default_hours':default_hours,'days':new_days(period,default_hours),'discounts':[],'discount_stops':[],**payment_settings(prior)}
-    else: st.caption(f'Registro guardado · versión {version} · {updated[:10]} (UTC)')
-    st.caption(f'{person} · {MONTHS[m-1]} {y} · Los cambios se guardan por trabajador y período.')
-    st.caption('Guarda los cambios antes de pasar a otra pestaña.')
+    context_strip(person,f'{MONTHS[m-1]} {y}',f'Versión guardada {version} · {updated[:10]}' if version else 'Nuevo período · sin guardar')
+    st.caption('Guarda los cambios antes de pasar a otra pestaña. Los indicadores muestran el cálculo actual.') 
+    overview=st.container()
     old_stops=data.get('discount_stops',[])
     scheduled=recurring_for_month(rows,person,period)
     initial,added,linked,conflicts=merge_month_discounts(data.get('discounts',[]),old_stops,scheduled)
@@ -120,7 +150,12 @@ if page in ('Registro mensual','Descuentos adicionales'):
             payload=discount_update_payload(data,discounts,stops)
             result=payment(payload)
         except Exception as e: st.error(str(e)); st.stop()
-        st.metric('Total descuentos adicionales del mes',clp(result['descuentos_adicionales']))
+        with overview:
+            total_card('Descuentos del período',result['descuentos_adicionales'],'Importe mensual según los conceptos seleccionados')
+            a,b,c=st.columns(3)
+            a.metric('Conceptos activos',len(discounts))
+            b.metric('En cuotas',sum(d['modalidad']=='Cuotas' for d in discounts))
+            c.metric('Permanentes',sum(d['modalidad']=='Permanente' for d in discounts))
         pending_stops=set(stops)-set(old_stops)
         cascade_preview=discount_cascade_preview(rows,person,period,stops)
         requires_confirmation=bool(delete_count or pending_stops or cascade_preview)
@@ -140,7 +175,7 @@ if page in ('Registro mensual','Descuentos adicionales'):
         if not version:
             st.caption('Al guardar descuentos de un mes nuevo, se crea un registro inicial con el calendario normal y la modalidad de pago y monto o valor HH del último mes anterior (o valor HH cero si no existe). Podrás completar asistencia después.')
         if conflicts: st.warning('Revisa las coincidencias antes de confirmar los descuentos.')
-        if st.button('Guardar descuentos',type='primary',disabled=not confirmed):
+        if st.button('Guardar descuentos',type='primary',disabled=not confirmed,use_container_width=True):
             try:
                 v,warning=db.save(person,period,payload,version,cascade_preview=cascade_preview)
                 st.session_state['selected_after_save']=person
@@ -188,6 +223,8 @@ if page in ('Registro mensual','Descuentos adicionales'):
                 if st.button('Corregir feriados pagados de este mes'):
                     st.session_state[resetkey]=st.session_state.get(resetkey,0)+1
                     st.session_state['source'+basekey]=corrected
+        st.subheader('Asistencia diaria')
+        st.caption('Edita solo las excepciones al calendario habitual.')
         source=st.session_state.get('source'+basekey,data['days'])
         df=pd.DataFrame(source); df.insert(1,'dia',[WEEK[datetime.date.fromisoformat(d).weekday()] for d in df.fecha])
         edited=st.data_editor(df,hide_index=True,num_rows='fixed',disabled=['fecha','dia'],key='editor'+basekey+str(st.session_state.get(resetkey,0)),use_container_width=True,height=480,column_config={'fecha':'Fecha','dia':'Día','estado':st.column_config.SelectboxColumn('Asistencia',options=STATES,required=True),'horas':st.column_config.NumberColumn('Horas programadas',min_value=0.0,max_value=24.0,step=0.25,required=True),'atraso':st.column_config.NumberColumn('Atraso (min)',min_value=0,max_value=1440,step=1,required=True),'observacion':'Observación'})
@@ -203,15 +240,21 @@ if page in ('Registro mensual','Descuentos adicionales'):
             payload={**data,'rate':int(rate),'default_hours':float(hours),'days':days,'discounts':discounts,'discount_stops':stops,'payment_mode':pay_mode,'fixed_amount':int(fixed_amount)}
             validate(period,rate,days); result=payment(payload)
         except Exception as e: st.error(str(e)); st.stop()
-        st.subheader('Resumen del mes')
+        with overview:
+            total_card('Pago final calculado',result['pago_final'],'Después de faltas, atrasos y descuentos adicionales' if pay_mode=='Por hora' else 'Monto fijo menos descuentos adicionales')
+            a,b,c=st.columns(3)
+            a.metric('Base del período',clp(result['base']))
+            b.metric('Descuentos asistencia',clp(result['descuento_faltas']+result['descuento_atrasos']))
+            c.metric('Descuentos adicionales',clp(result['descuentos_adicionales']))
+        st.subheader('Detalle del cálculo mensual')
         if result['pendientes'] and pay_mode=='Por hora': st.warning(f"{result['pendientes']} días sin registrar. El pago mostrado es parcial; no incluye días pendientes.")
         a,b,c,d=st.columns(4); a.metric('Días trabajados',result['trabajados']); b.metric('Días faltados',result['faltas']); c.metric('Horas de atraso',f"{result['horas_atraso']:.2f}"); d.metric('Horas efectivas',f"{result['horas_efectivas']:.2f}")
         a,b,c=st.columns(3); a.metric('Feriados pagados',result['feriados_pagados']); b.metric('Horas de feriados pagados',f"{result['horas_feriados_pagados']:.2f}"); c.metric('Total horas pagadas',f"{result['horas_pagadas']:.2f}" if pay_mode=='Por hora' else 'No aplica')
         a,b,c,d=st.columns(4); a.metric('Monto fijo mensual' if pay_mode=='Monto fijo mensual' else 'Base registrada',clp(result['base'])); b.metric('Descuento faltas',clp(result['descuento_faltas'])); c.metric('Descuento atrasos',clp(result['descuento_atrasos'])); d.metric('Pago calculado',clp(result['pago']))
-        a,b,c=st.columns(3); a.metric('Pago antes de otros descuentos',clp(result['pago'])); b.metric('Préstamos y otros descuentos',clp(result['descuentos_adicionales'])); c.metric('Pago final calculado',clp(result['pago_final']))
+        st.caption('El pago final y los descuentos consolidados se muestran en el resumen superior.')
         if result['saldo_no_descontado']: st.warning(f"Descuentos superiores al pago: {clp(result['saldo_no_descontado'])} sin descontar. No se arrastra automáticamente al mes siguiente; las cuotas muestran la programación por calendario, no una confirmación de cobro.")
         st.caption('Estimación según modalidad de pago y descuentos ingresados; no es liquidación legal ni calcula cotizaciones, impuestos u horas extra. Verifica que los descuentos estén autorizados y sean procedentes.')
-        if st.button('Guardar mes',type='primary'):
+        if st.button('Guardar mes',type='primary',use_container_width=True):
             try:
                 v,warning=db.save(person,period,payload,version); st.session_state['selected_after_save']=person; st.session_state['flash']=(f'Mes {period} guardado (versión {v}).',warning); st.rerun()
             except Exception: st.error('No se guardó. Comprueba la conexión o recarga si hubo una modificación simultánea.')
@@ -220,6 +263,8 @@ elif page=='Historial':
     st.subheader('Historial mensual')
     people=sorted({r[0] for r in rows}); person=st.selectbox('Trabajador',['Todos']+people); records=[r for r in rows if person=='Todos' or r[0]==person]
     if not records: st.info('Todavía no hay meses guardados.'); st.stop()
+    a,b,c=st.columns(3)
+    a.metric('Períodos guardados',len(records)); b.metric('Trabajadores',len({r[0] for r in records})); c.metric('Pagos calculados',clp(sum(payment(r[2])['pago_final'] for r in records)))
     st.dataframe(pd.DataFrame([{'Trabajador':p,'Período':m,'Modalidad de pago':d.get('payment_mode','Por hora'),'Monto fijo ($)':d.get('fixed_amount',0) if d.get('payment_mode')=='Monto fijo mensual' else None,'HH':d['rate'] if d.get('payment_mode','Por hora')=='Por hora' else None,'Trabajados':calc(d['rate'],d['days'])['trabajados'],'Faltas':calc(d['rate'],d['days'])['faltas'],'Feriados pagados':payment(d)['feriados_pagados'],'Atrasos (h)':calc(d['rate'],d['days'])['horas_atraso'],'Pendientes':calc(d['rate'],d['days'])['pendientes'],'Descuentos adicionales ($)':payment(d)['descuentos_adicionales'],'Pago final ($)':payment(d)['pago_final'],'Saldo no descontado ($)':payment(d)['saldo_no_descontado'],'Versión':v} for p,m,d,v,t in records]),hide_index=True,use_container_width=True)
     excel_download(records,'historial_asistencia.xlsx')
     idx=st.selectbox('Consultar versiones de un registro',range(len(records)),format_func=lambda i:f'{records[i][0]} · {records[i][1]}'); p,m,*_=records[idx]; rev=db.revisions(p,m)
