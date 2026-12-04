@@ -7,12 +7,44 @@ from pathlib import Path
 STATES = ['Sin registrar', 'Trabajado', 'Falta', 'Descanso', 'Permiso pagado']
 
 def new_days(period, hours=8):
+    import holidays
     y,m=map(int,period.split('-'))
-    return [{'fecha': date(y,m,d).isoformat(), 'estado': 'Sin registrar' if date(y,m,d).weekday()<5 else 'Descanso', 'horas': float(hours) if date(y,m,d).weekday()<5 else 0.0, 'atraso': 0, 'observacion': ''} for d in range(1,calendar.monthrange(y,m)[1]+1)]
+    feriados=holidays.country_holidays('CL',years=y,language='es')
+    rows=[]
+    for d in range(1,calendar.monthrange(y,m)[1]+1):
+        fecha=date(y,m,d)
+        descanso=fecha.weekday()>=5 or fecha in feriados
+        rows.append(dict(fecha=fecha.isoformat(),estado='Descanso' if descanso else 'Trabajado',horas=0.0 if descanso else float(hours),atraso=0,observacion=feriados.get(fecha,'') or ''))
+    return rows
+
+DISCOUNT_TYPES=['Préstamo','Anticipo','Otro']
+
+def normalize_discounts(items):
+    result=[]
+    for item in items:
+        kind=str(item.get('tipo') or '').strip()
+        note=str(item.get('detalle') or '').strip()
+        raw=item.get('monto')
+        if not kind and not note and (raw is None or raw==0): continue
+        if kind not in DISCOUNT_TYPES: raise ValueError('Selecciona un tipo de descuento.')
+        if raw is None: raise ValueError('Ingresa el monto del descuento.')
+        amount=Decimal(str(raw))
+        if not amount.is_finite() or not 0<amount<=1000000000 or amount!=int(amount): raise ValueError('El descuento debe ser un monto positivo en pesos enteros.')
+        if kind=='Otro' and not note: raise ValueError('Describe el concepto de otros descuentos.')
+        result.append(dict(tipo=kind,detalle=note,monto=int(amount)))
+    return result
+
+def payment(data):
+    result=calc(data['rate'],data['days'])
+    total=sum(d['monto'] for d in normalize_discounts(data.get('discounts',[])))
+    result.update(descuentos_adicionales=total,pago_final=max(0,result['pago']-total),saldo_no_descontado=max(0,total-result['pago']))
+    return result
+
 
 def validate(period, rate, days):
     if not 0 <= Decimal(str(rate)) <= 100000000: raise ValueError('Valor HH fuera de rango.')
-    if [d['fecha'] for d in days] != [d['fecha'] for d in new_days(period)]: raise ValueError('Fechas del período inválidas.')
+    y,m=map(int,period.split('-'))
+    if [d['fecha'] for d in days] != [date(y,m,d).isoformat() for d in range(1,calendar.monthrange(y,m)[1]+1)]: raise ValueError('Fechas del período inválidas.')
     for d in days:
         h=Decimal(str(d['horas'])); late=Decimal(str(d['atraso']))
         if d['estado'] not in STATES or not 0 <= h <= 24 or not 0 <= late <= h*60 or late != int(late): raise ValueError(f"Datos inválidos en {d['fecha']}.")
@@ -59,6 +91,7 @@ class Store:
         person=person.strip()
         if not person: raise ValueError('Indica el nombre del trabajador.')
         validate(period,data['rate'],data['days'])
+        data={**data,'discounts':normalize_discounts(data.get('discounts',[]))}
         payload=json.dumps(data,ensure_ascii=False,allow_nan=False); now=datetime.now(timezone.utc).isoformat(); v=expected+1
         with self.connect() as c:
             if expected==0:
